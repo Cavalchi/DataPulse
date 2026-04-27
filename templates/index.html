@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DataPulse — Pipeline Intelligence Platform</title>
+  <meta name="description" content="Real-time data pipeline observability with Medallion Architecture monitoring.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+
+  <!-- ── HEADER ─────────────────────────────────────── -->
+  <header class="header" id="header">
+    <div class="header__brand">
+      <div class="header__logo-icon">
+        <span class="pulse-dot"></span>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      </div>
+      <div>
+        <h1 class="header__title">DATAPULSE</h1>
+        <span class="header__subtitle">Pipeline Intelligence Platform</span>
+      </div>
+    </div>
+    <div class="header__status">
+      <div class="header__clock" id="clock"></div>
+      <div class="header__live">
+        <span class="live-dot"></span>
+        LIVE
+      </div>
+    </div>
+  </header>
+
+  <!-- ── DASHBOARD GRID ─────────────────────────────── -->
+  <main class="dashboard">
+
+    <!-- ════ LEFT COLUMN ════ -->
+    <aside class="col-left">
+
+      <!-- Health Snapshot -->
+      <section class="card" id="card-health">
+        <h2 class="card__header">PIPELINE HEALTH</h2>
+        <div class="metric-grid-2">
+          <div class="metric">
+            <span class="metric__label">SUCCESS RATE</span>
+            <span class="metric__value text-cyan" id="m-success">—</span>
+          </div>
+          <div class="metric">
+            <span class="metric__label">AVG LATENCY</span>
+            <span class="metric__value text-blue" id="m-latency">—</span>
+          </div>
+          <div class="metric">
+            <span class="metric__label">RUNS TODAY</span>
+            <span class="metric__value text-white" id="m-runs">—</span>
+          </div>
+          <div class="metric">
+            <span class="metric__label">ALERTS</span>
+            <span class="metric__value text-amber" id="m-alerts">—</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Layer Status -->
+      <section class="card" id="card-layers">
+        <h2 class="card__header">LAYER STATUS</h2>
+        <div class="layer-stack" id="layer-stack">
+          <!-- populated by JS -->
+        </div>
+      </section>
+
+      <!-- Pipeline Config -->
+      <section class="card" id="card-config">
+        <h2 class="card__header">ARCHITECTURE</h2>
+        <div class="config-info">
+          <div class="config-row"><span class="config-key">Pattern</span><span class="config-val">Medallion (B/S/G)</span></div>
+          <div class="config-row"><span class="config-key">Orchestrator</span><span class="config-val">Apache Airflow</span></div>
+          <div class="config-row"><span class="config-key">Storage</span><span class="config-val">Delta Lake</span></div>
+          <div class="config-row"><span class="config-key">Tables</span><span class="config-val" id="m-tables">—</span></div>
+          <div class="config-row"><span class="config-key">Uptime</span><span class="config-val text-green" id="m-uptime">—</span></div>
+          <div class="config-row"><span class="config-key">Processed</span><span class="config-val" id="m-processed">—</span></div>
+        </div>
+      </section>
+
+    </aside>
+
+    <!-- ════ CENTER COLUMN ════ -->
+    <section class="col-center">
+
+      <!-- Medallion Architecture Flow -->
+      <section class="card card--wide" id="card-flow">
+        <h2 class="card__header">MEDALLION ARCHITECTURE FLOW
+          <span class="card__header-badge" id="freshness-badge">FRESHNESS —</span>
+        </h2>
+        <div class="medallion-flow">
+          <div class="flow-node flow-node--bronze" id="node-bronze">
+            <div class="flow-node__ring"></div>
+            <span class="flow-node__label">BRONZE</span>
+            <span class="flow-node__sublabel">Raw Ingestion</span>
+            <span class="flow-node__rows" id="flow-bronze-rows">—</span>
+            <span class="flow-node__status" id="flow-bronze-status">●</span>
+          </div>
+          <div class="flow-arrow">
+            <div class="flow-arrow__line"></div>
+            <div class="flow-arrow__particles">
+              <span class="particle p1"></span><span class="particle p2"></span><span class="particle p3"></span>
+            </div>
+            <span class="flow-arrow__label">Clean & Validate</span>
+          </div>
+          <div class="flow-node flow-node--silver" id="node-silver">
+            <div class="flow-node__ring"></div>
+            <span class="flow-node__label">SILVER</span>
+            <span class="flow-node__sublabel">Cleaned & Enriched</span>
+            <span class="flow-node__rows" id="flow-silver-rows">—</span>
+            <span class="flow-node__status" id="flow-silver-status">●</span>
+          </div>
+          <div class="flow-arrow">
+            <div class="flow-arrow__line"></div>
+            <div class="flow-arrow__particles">
+              <span class="particle p1"></span><span class="particle p2"></span><span class="particle p3"></span>
+            </div>
+            <span class="flow-arrow__label">Aggregate & Model</span>
+          </div>
+          <div class="flow-node flow-node--gold" id="node-gold">
+            <div class="flow-node__ring"></div>
+            <span class="flow-node__label">GOLD</span>
+            <span class="flow-node__sublabel">Business Analytics</span>
+            <span class="flow-node__rows" id="flow-gold-rows">—</span>
+            <span class="flow-node__status" id="flow-gold-status">●</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Throughput Chart -->
+      <section class="card card--wide" id="card-throughput">
+        <h2 class="card__header">THROUGHPUT OVER TIME (24H)
+          <span class="card__header-sub">rows processed / hour</span>
+        </h2>
+        <div class="chart-container chart-container--large">
+          <canvas id="chart-throughput"></canvas>
+        </div>
+      </section>
+
+      <!-- Recent Runs Table -->
+      <section class="card card--wide" id="card-runs">
+        <h2 class="card__header">RECENT PIPELINE RUNS</h2>
+        <div class="table-wrap">
+          <table class="data-table" id="runs-table">
+            <thead>
+              <tr>
+                <th>PIPELINE</th>
+                <th>STARTED</th>
+                <th>DURATION</th>
+                <th>ROWS</th>
+                <th>STATUS</th>
+              </tr>
+            </thead>
+            <tbody id="runs-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+    </section>
+
+    <!-- ════ RIGHT COLUMN ════ -->
+    <aside class="col-right">
+
+      <!-- Quality Radar -->
+      <section class="card" id="card-quality">
+        <h2 class="card__header">DATA QUALITY SCORE</h2>
+        <div class="quality-overall">
+          <span class="quality-overall__value text-cyan" id="quality-overall">—</span>
+          <span class="quality-overall__label">/ 100</span>
+        </div>
+        <div class="chart-container chart-container--square">
+          <canvas id="chart-quality"></canvas>
+        </div>
+      </section>
+
+      <!-- Volume Breakdown -->
+      <section class="card" id="card-volume">
+        <h2 class="card__header">DATA VOLUME BREAKDOWN</h2>
+        <div class="chart-container chart-container--square">
+          <canvas id="chart-volume"></canvas>
+        </div>
+      </section>
+
+      <!-- Alerts Feed -->
+      <section class="card" id="card-alerts">
+        <h2 class="card__header">ACTIVE ALERTS</h2>
+        <div class="alerts-feed" id="alerts-feed">
+          <!-- populated by JS -->
+        </div>
+      </section>
+
+    </aside>
+
+  </main>
+
+  <script src="/static/js/dashboard.js"></script>
+</body>
+</html>
