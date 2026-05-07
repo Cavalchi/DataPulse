@@ -1,203 +1,423 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pt-BR">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>DataPulse — Pipeline Intelligence Platform</title>
   <meta name="description" content="Real-time data pipeline observability with Medallion Architecture monitoring.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap"
+    rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="/static/css/style.css">
+  <style>
+    .lang-switcher {
+      display: flex;
+      gap: 4px;
+      padding: 8px 16px
+    }
+
+    .lang-btn {
+      font-family: var(--font-sans);
+      font-size: .7rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all .2s;
+      letter-spacing: .5px
+    }
+
+    .lang-btn:hover {
+      background: var(--bg-input);
+      color: var(--text-primary)
+    }
+
+    .lang-btn.active {
+      background: rgba(184, 41, 234, .15);
+      color: var(--purple);
+      border-color: rgba(184, 41, 234, .3);
+      box-shadow: 0 0 8px rgba(184, 41, 234, .2)
+    }
+  </style>
 </head>
+
 <body>
 
-  <!-- ── HEADER ─────────────────────────────────────── -->
-  <header class="header" id="header">
-    <div class="header__brand">
-      <div class="header__logo-icon">
+  <!-- ── SIDEBAR NAV ─────────────────────────────── -->
+  <nav class="sidebar" id="sidebar">
+    <div class="sidebar__brand">
+      <div class="sidebar__logo">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+        </svg>
         <span class="pulse-dot"></span>
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
       </div>
       <div>
-        <h1 class="header__title">DATAPULSE</h1>
-        <span class="header__subtitle">Pipeline Intelligence Platform</span>
+        <div class="sidebar__title">DATAPULSE</div>
+        <div class="sidebar__sub">Pipeline Intelligence</div>
       </div>
     </div>
-    <div class="header__status">
-      <div class="header__clock" id="clock"></div>
-      <div class="header__live">
-        <span class="live-dot"></span>
-        LIVE
+    <div class="sidebar__nav">
+      <div class="nav-section" data-i18n="nav.analytics">ANÁLISES</div>
+      <a class="nav-item active" data-page="dashboard" id="nav-dashboard">
+        <span class="nav-icon">📊</span> <span data-i18n="nav.dashboard">Painel</span>
+      </a>
+      <div class="nav-section" data-i18n="nav.dataLayers">CAMADAS DE DADOS</div>
+      <a class="nav-item" data-page="bronze" id="nav-bronze">
+        <span class="nav-icon layer-icon layer-icon--bronze"></span> Bronze
+        <span class="nav-badge" id="badge-bronze"></span>
+      </a>
+      <a class="nav-item" data-page="silver" id="nav-silver">
+        <span class="nav-icon layer-icon layer-icon--silver"></span> Silver
+        <span class="nav-badge" id="badge-silver"></span>
+      </a>
+      <a class="nav-item" data-page="gold" id="nav-gold">
+        <span class="nav-icon layer-icon layer-icon--gold"></span> Gold
+        <span class="nav-badge" id="badge-gold"></span>
+      </a>
+      <div class="nav-section" data-i18n="nav.operations">OPERAÇÕES</div>
+      <a class="nav-item" data-page="runs" id="nav-runs">
+        <span class="nav-icon">🔄</span> <span data-i18n="nav.pipelineRuns">Execuções</span>
+      </a>
+      <a class="nav-item" data-page="quality" id="nav-quality">
+        <span class="nav-icon">✅</span> <span data-i18n="nav.dataQuality">Qualidade</span>
+      </a>
+      <a class="nav-item" data-page="alerts" id="nav-alerts">
+        <span class="nav-icon">🔔</span> <span data-i18n="nav.alerts">Alertas</span>
+        <span class="nav-badge" id="badge-alerts">0</span>
+      </a>
+      <a class="nav-item" data-page="lineage" id="nav-lineage">
+        <span class="nav-icon">🔗</span> <span data-i18n="nav.lineage">Linhagem</span>
+      </a>
+      <a class="nav-item" data-page="upload" id="nav-upload">
+        <span class="nav-icon">📤</span> <span data-i18n="nav.upload">Upload & Config</span>
+      </a>
+    </div>
+    <div class="lang-switcher">
+      <button class="lang-btn active" data-lang="pt" onclick="setLanguage('pt')">PT</button>
+      <button class="lang-btn" data-lang="en" onclick="setLanguage('en')">EN</button>
+      <button class="lang-btn" data-lang="es" onclick="setLanguage('es')">ES</button>
+    </div>
+    <div class="sidebar__footer">
+      <div class="sidebar__live"><span class="live-dot"></span> LIVE</div>
+      <div class="sidebar__clock" id="clock"></div>
+    </div>
+  </nav>
+
+  <!-- ── MAIN CONTENT ────────────────────────────── -->
+  <main class="main-content">
+
+    <!-- Dataset Selector -->
+    <div class="dataset-selector" id="dataset-selector" style="display:none">
+      <div class="dataset-selector__current" id="dataset-current" onclick="toggleDatasetDropdown()">
+        <div class="dataset-selector__info">
+          <span class="dataset-selector__icon">📂</span>
+          <div>
+            <div class="dataset-selector__name" id="dataset-name">Nenhum dataset</div>
+            <div class="dataset-selector__meta" id="dataset-meta">Faça upload de um CSV para começar</div>
+          </div>
+        </div>
+        <span class="dataset-selector__arrow" id="dataset-arrow">▾</span>
+      </div>
+      <div class="dataset-selector__dropdown" id="dataset-dropdown"></div>
+    </div>
+
+    <!-- ═══ DASHBOARD (Gold-powered analytics) ═══ -->
+    <div class="page active" id="page-dashboard">
+      <div class="empty-state" id="empty-state">
+        <div class="empty-state__icon">📊</div>
+        <h2 class="empty-state__title" data-i18n="empty.title">Bem-vindo ao DataPulse</h2>
+        <p class="empty-state__text" data-i18n="empty.text">Carregue o dataset demo ou faça upload de um CSV para
+          processar dados pelo pipeline Medallion (Bronze → Silver → Gold).</p>
+        <button class="btn btn--primary btn--lg" id="btn-load-demo" onclick="loadDemo()" data-i18n="empty.btn">🚀
+          Carregar Dataset Demo</button>
+        <p class="empty-state__hint" data-i18n="empty.hint">Gera ~22.000 registros de e-commerce com problemas de
+          qualidade intencionais</p>
+      </div>
+      <div id="dashboard-content" style="display:none">
+        <div class="header-bar">
+          <h1 class="page-title" data-i18n="dash.title">Painel</h1>
+          <div class="header-actions">
+            <button class="btn btn--secondary btn--icon" onclick="rerunPipeline()" id="btn-rerun" title="Reprocessar"
+              data-i18n="dash.rerun">🔄 Reprocessar Pipeline</button>
+            <button class="btn btn--secondary btn--icon" onclick="navigate('upload')" title="Upload"
+              data-i18n="dash.upload">📤 Upload</button>
+          </div>
+        </div>
+        <!-- KPI Bar -->
+        <div class="metrics-bar">
+          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.totalRevenue">RECEITA
+              TOTAL</span><span class="metric-card__value text-cyan" id="kpi-revenue">—</span></div>
+          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.avgOrder">TICKET MÉDIO</span><span
+              class="metric-card__value text-blue" id="kpi-aov">—</span></div>
+          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.totalOrders">TOTAL
+              PEDIDOS</span><span class="metric-card__value text-green" id="kpi-orders">—</span></div>
+          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.uniqueCustomers">CLIENTES
+              ÚNICOS</span><span class="metric-card__value text-purple" id="kpi-customers">—</span></div>
+          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.qualityScore">SCORE
+              QUALIDADE</span><span class="metric-card__value text-amber" id="kpi-quality">—</span></div>
+          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.pipelineStatus">STATUS
+              PIPELINE</span><span class="metric-card__value text-green" id="kpi-status">—</span></div>
+        </div>
+        <!-- Medallion Flow -->
+        <div class="card card--wide">
+          <h2 class="card__header">MEDALLION ARCHITECTURE FLOW <span class="card__header-badge"
+              id="freshness-badge">FRESHNESS —</span></h2>
+          <div class="medallion-flow">
+            <div class="flow-node flow-node--bronze">
+              <div class="flow-node__ring"></div><span class="flow-node__label">BRONZE</span><span
+                class="flow-node__sublabel">Raw Ingestion</span><span class="flow-node__rows"
+                id="flow-bronze-rows">—</span><span class="flow-node__count" id="flow-bronze-tables">0 tables</span>
+            </div>
+            <div class="flow-arrow">
+              <div class="flow-arrow__line"></div>
+              <div class="flow-arrow__particles"><span class="particle p1"></span><span class="particle p2"></span><span
+                  class="particle p3"></span></div><span class="flow-arrow__label">Clean & Validate</span>
+            </div>
+            <div class="flow-node flow-node--silver">
+              <div class="flow-node__ring"></div><span class="flow-node__label">SILVER</span><span
+                class="flow-node__sublabel">Cleaned & Enriched</span><span class="flow-node__rows"
+                id="flow-silver-rows">—</span><span class="flow-node__count" id="flow-silver-tables">0 tables</span>
+            </div>
+            <div class="flow-arrow">
+              <div class="flow-arrow__line"></div>
+              <div class="flow-arrow__particles"><span class="particle p1"></span><span class="particle p2"></span><span
+                  class="particle p3"></span></div><span class="flow-arrow__label">Aggregate & Model</span>
+            </div>
+            <div class="flow-node flow-node--gold">
+              <div class="flow-node__ring"></div><span class="flow-node__label">GOLD</span><span
+                class="flow-node__sublabel">Business Analytics</span><span class="flow-node__rows"
+                id="flow-gold-rows">—</span><span class="flow-node__count" id="flow-gold-tables">0 tables</span>
+            </div>
+          </div>
+        </div>
+        <!-- Charts from GOLD data -->
+        <div class="grid-2">
+          <div class="card">
+            <h2 class="card__header">REVENUE TREND (from gold_daily_revenue)</h2>
+            <div class="chart-container chart-container--mid"><canvas id="chart-revenue"></canvas></div>
+          </div>
+          <div class="card">
+            <h2 class="card__header">PRODUCT PERFORMANCE (from gold_product_performance)</h2>
+            <div class="chart-container chart-container--mid"><canvas id="chart-products"></canvas></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h2 class="card__header">CUSTOMER SEGMENTS (from gold_customer_segments)</h2>
+            <div class="chart-container chart-container--mid"><canvas id="chart-segments"></canvas></div>
+          </div>
+          <div class="card">
+            <h2 class="card__header">PAYMENT METHODS (from gold_payment_analysis)</h2>
+            <div class="chart-container chart-container--mid"><canvas id="chart-payments"></canvas></div>
+          </div>
+        </div>
+        <!-- Alerts Feed + Sufficiency -->
+        <div class="grid-2">
+          <div class="card">
+            <h2 class="card__header">RECENT ALERTS <span class="card__header-badge" id="alert-count-badge">0</span></h2>
+            <div class="alerts-feed" id="dashboard-alerts"></div>
+          </div>
+          <div class="card" id="sufficiency-card" style="display:none">
+            <h2 class="card__header">DATA SUFFICIENCY WARNINGS</h2>
+            <div id="sufficiency-warnings"></div>
+          </div>
+        </div>
       </div>
     </div>
-  </header>
 
-  <!-- ── DASHBOARD GRID ─────────────────────────────── -->
-  <main class="dashboard">
-
-    <!-- ════ LEFT COLUMN ════ -->
-    <aside class="col-left">
-
-      <!-- Health Snapshot -->
-      <section class="card" id="card-health">
-        <h2 class="card__header">PIPELINE HEALTH</h2>
-        <div class="metric-grid-2">
-          <div class="metric">
-            <span class="metric__label">SUCCESS RATE</span>
-            <span class="metric__value text-cyan" id="m-success">—</span>
-          </div>
-          <div class="metric">
-            <span class="metric__label">AVG LATENCY</span>
-            <span class="metric__value text-blue" id="m-latency">—</span>
-          </div>
-          <div class="metric">
-            <span class="metric__label">RUNS TODAY</span>
-            <span class="metric__value text-white" id="m-runs">—</span>
-          </div>
-          <div class="metric">
-            <span class="metric__label">ALERTS</span>
-            <span class="metric__value text-amber" id="m-alerts">—</span>
-          </div>
+    <!-- ═══ BRONZE PAGE ═══ -->
+    <div class="page" id="page-bronze">
+      <h1 class="page-title"><span class="layer-dot-lg layer-dot-lg--bronze"></span> <span
+          data-i18n="layer.bronze.title">Camada Bronze — Dados Brutos</span></h1>
+      <p class="page-desc" data-i18n="layer.bronze.desc">Dados exatamente como ingeridos. Sem transformações aplicadas.
+        Esta é a sua fonte da verdade.</p>
+      <div class="layer-table-list" id="bronze-tables"></div>
+      <div class="card" id="bronze-data-card" style="display:none">
+        <h2 class="card__header" id="bronze-data-title">TABLE</h2>
+        <div class="table-wrap table-wrap--tall">
+          <table class="data-table">
+            <thead id="bronze-thead"></thead>
+            <tbody id="bronze-tbody"></tbody>
+          </table>
         </div>
-      </section>
+      </div>
+    </div>
 
-      <!-- Layer Status -->
-      <section class="card" id="card-layers">
-        <h2 class="card__header">LAYER STATUS</h2>
-        <div class="layer-stack" id="layer-stack">
-          <!-- populated by JS -->
+    <!-- ═══ SILVER PAGE ═══ -->
+    <div class="page" id="page-silver">
+      <h1 class="page-title"><span class="layer-dot-lg layer-dot-lg--silver"></span> <span
+          data-i18n="layer.silver.title">Camada Silver — Dados Limpos</span></h1>
+      <p class="page-desc" data-i18n="layer.silver.desc">Dados limpos, validados e enriquecidos. Pronto para análise e
+        agregações.</p>
+      <div class="layer-table-list" id="silver-tables"></div>
+      <div class="card" id="silver-transforms-card" style="display:none">
+        <h2 class="card__header">TRANSFORMATIONS APPLIED</h2>
+        <div id="silver-transforms">
         </div>
-      </section>
-
-      <!-- Pipeline Config -->
-      <section class="card" id="card-config">
-        <h2 class="card__header">ARCHITECTURE</h2>
-        <div class="config-info">
-          <div class="config-row"><span class="config-key">Pattern</span><span class="config-val">Medallion (B/S/G)</span></div>
-          <div class="config-row"><span class="config-key">Orchestrator</span><span class="config-val">Apache Airflow</span></div>
-          <div class="config-row"><span class="config-key">Storage</span><span class="config-val">Delta Lake</span></div>
-          <div class="config-row"><span class="config-key">Tables</span><span class="config-val" id="m-tables">—</span></div>
-          <div class="config-row"><span class="config-key">Uptime</span><span class="config-val text-green" id="m-uptime">—</span></div>
-          <div class="config-row"><span class="config-key">Processed</span><span class="config-val" id="m-processed">—</span></div>
+      </div>
+      <div class="card" id="silver-data-card" style="display:none">
+        <h2 class="card__header" id="silver-data-title">TABLE</h2>
+        <div class="table-wrap table-wrap--tall">
+          <table class="data-table">
+            <thead id="silver-thead"></thead>
+            <tbody id="silver-tbody"></tbody>
+          </table>
         </div>
-      </section>
+      </div>
+    </div>
 
-    </aside>
-
-    <!-- ════ CENTER COLUMN ════ -->
-    <section class="col-center">
-
-      <!-- Medallion Architecture Flow -->
-      <section class="card card--wide" id="card-flow">
-        <h2 class="card__header">MEDALLION ARCHITECTURE FLOW
-          <span class="card__header-badge" id="freshness-badge">FRESHNESS —</span>
-        </h2>
-        <div class="medallion-flow">
-          <div class="flow-node flow-node--bronze" id="node-bronze">
-            <div class="flow-node__ring"></div>
-            <span class="flow-node__label">BRONZE</span>
-            <span class="flow-node__sublabel">Raw Ingestion</span>
-            <span class="flow-node__rows" id="flow-bronze-rows">—</span>
-            <span class="flow-node__status" id="flow-bronze-status">●</span>
-          </div>
-          <div class="flow-arrow">
-            <div class="flow-arrow__line"></div>
-            <div class="flow-arrow__particles">
-              <span class="particle p1"></span><span class="particle p2"></span><span class="particle p3"></span>
-            </div>
-            <span class="flow-arrow__label">Clean & Validate</span>
-          </div>
-          <div class="flow-node flow-node--silver" id="node-silver">
-            <div class="flow-node__ring"></div>
-            <span class="flow-node__label">SILVER</span>
-            <span class="flow-node__sublabel">Cleaned & Enriched</span>
-            <span class="flow-node__rows" id="flow-silver-rows">—</span>
-            <span class="flow-node__status" id="flow-silver-status">●</span>
-          </div>
-          <div class="flow-arrow">
-            <div class="flow-arrow__line"></div>
-            <div class="flow-arrow__particles">
-              <span class="particle p1"></span><span class="particle p2"></span><span class="particle p3"></span>
-            </div>
-            <span class="flow-arrow__label">Aggregate & Model</span>
-          </div>
-          <div class="flow-node flow-node--gold" id="node-gold">
-            <div class="flow-node__ring"></div>
-            <span class="flow-node__label">GOLD</span>
-            <span class="flow-node__sublabel">Business Analytics</span>
-            <span class="flow-node__rows" id="flow-gold-rows">—</span>
-            <span class="flow-node__status" id="flow-gold-status">●</span>
-          </div>
+    <!-- ═══ GOLD PAGE ═══ -->
+    <div class="page" id="page-gold">
+      <h1 class="page-title"><span class="layer-dot-lg layer-dot-lg--gold"></span> <span
+          data-i18n="layer.gold.title">Camada Gold — Dados de Negócio</span></h1>
+      <p class="page-desc" data-i18n="layer.gold.desc">Dados agregados prontos para negócio. Estas tabelas alimentam o
+        Painel de análises.</p>
+      <div class="layer-table-list" id="gold-tables"></div>
+      <div class="card" id="gold-data-card" style="display:none">
+        <h2 class="card__header" id="gold-data-title">TABLE</h2>
+        <div class="table-wrap table-wrap--tall">
+          <table class="data-table">
+            <thead id="gold-thead"></thead>
+            <tbody id="gold-tbody"></tbody>
+          </table>
         </div>
-      </section>
+      </div>
+    </div>
 
-      <!-- Throughput Chart -->
-      <section class="card card--wide" id="card-throughput">
-        <h2 class="card__header">THROUGHPUT OVER TIME (24H)
-          <span class="card__header-sub">rows processed / hour</span>
-        </h2>
-        <div class="chart-container chart-container--large">
-          <canvas id="chart-throughput"></canvas>
-        </div>
-      </section>
-
-      <!-- Recent Runs Table -->
-      <section class="card card--wide" id="card-runs">
-        <h2 class="card__header">RECENT PIPELINE RUNS</h2>
-        <div class="table-wrap">
-          <table class="data-table" id="runs-table">
+    <!-- ═══ PIPELINE RUNS PAGE ═══ -->
+    <div class="page" id="page-runs">
+      <h1 class="page-title" data-i18n="runs.title">Execuções do Pipeline</h1>
+      <p class="page-desc" data-i18n="runs.desc">Histórico completo de execuções com tempo, contagem de linhas e transformações.</p>
+      <div class="card">
+        <div class="table-wrap table-wrap--tall">
+          <table class="data-table">
             <thead>
               <tr>
-                <th>PIPELINE</th>
-                <th>STARTED</th>
-                <th>DURATION</th>
-                <th>ROWS</th>
-                <th>STATUS</th>
+                <th data-i18n="runs.pipeline" style="min-width:200px">PIPELINE & TRANSFORMAÇÕES</th>
+                <th>CAMADA & MÉTODO</th>
+                <th data-i18n="runs.started">INÍCIO</th>
+                <th data-i18n="runs.duration">DURAÇÃO</th>
+                <th data-i18n="runs.rowsIn" style="min-width:140px">LINHAS ENT.</th>
+                <th data-i18n="runs.rowsOut" style="min-width:140px">LINHAS SAÍDA</th>
+                <th data-i18n="runs.dropped">DESCARTADAS</th>
+                <th data-i18n="runs.status">STATUS</th>
               </tr>
             </thead>
             <tbody id="runs-tbody"></tbody>
           </table>
         </div>
-      </section>
+      </div>
+    </div>
 
-    </section>
+    <!-- ═══ DATA QUALITY PAGE ═══ -->
+    <div class="page" id="page-quality">
+      <h1 class="page-title" data-i18n="quality.title">Qualidade dos Dados</h1>
+      <p class="page-desc" data-i18n="quality.desc">Scores de qualidade em 5 dimensões calculados a partir de dados
+        reais.</p>
+      <div class="quality-dashboard" id="quality-dashboard"></div>
+    </div>
 
-    <!-- ════ RIGHT COLUMN ════ -->
-    <aside class="col-right">
+    <!-- ═══ ALERTS PAGE ═══ -->
+    <div class="page" id="page-alerts">
+      <h1 class="page-title" data-i18n="alerts.title">🔔 Alertas</h1>
+      <p class="page-desc" data-i18n="alerts.desc">Alertas do sistema gerados por execuções de pipeline, verificações de
+        qualidade e detecção de anomalias.</p>
+      <div class="alerts-summary" id="alerts-summary"></div>
+      <div class="card">
+        <div class="alerts-feed" id="alerts-full-list" style="max-height:none"></div>
+      </div>
+    </div>
 
-      <!-- Quality Radar -->
-      <section class="card" id="card-quality">
-        <h2 class="card__header">DATA QUALITY SCORE</h2>
-        <div class="quality-overall">
-          <span class="quality-overall__value text-cyan" id="quality-overall">—</span>
-          <span class="quality-overall__label">/ 100</span>
+    <!-- ═══ LINEAGE PAGE ═══ -->
+    <div class="page" id="page-lineage">
+      <h1 class="page-title" data-i18n="lineage.title">🔗 Linhagem de Dados</h1>
+      <p class="page-desc" data-i18n="lineage.desc">Grafo visual do fluxo de dados desde as fontes passando por Bronze →
+        Silver → Gold.</p>
+      <div class="card card--wide">
+        <div class="lineage-container" id="lineage-graph"><canvas id="lineage-canvas"></canvas></div>
+      </div>
+    </div>
+
+    <!-- ═══ UPLOAD PAGE ═══ -->
+    <div class="page" id="page-upload">
+      <h1 class="page-title" data-i18n="upload.title">Upload & Configuração</h1>
+      <p class="page-desc">Ingira dados no pipeline ou carregue o dataset demo.</p>
+      <div class="grid-2">
+        <div class="card">
+          <h2 class="card__header">UPLOAD CSV</h2>
+          <div class="upload-zone" id="upload-zone">
+            <div class="upload-zone__icon">📁</div>
+            <p class="upload-zone__text" data-i18n="upload.dragDrop">📂 Arraste um CSV aqui ou clique para selecionar
+            </p>
+            <input type="file" id="file-input" accept=".csv" style="display:none" onchange="handleUpload()">
+            <button class="btn btn--secondary" onclick="document.getElementById('file-input').click()">Escolher
+              Arquivo</button>
+          </div>
+          <p class="config-desc" data-i18n="upload.formats">Formatos aceitos: .csv (até 50MB)</p>
         </div>
-        <div class="chart-container chart-container--square">
-          <canvas id="chart-quality"></canvas>
+        <div class="card">
+          <h2 class="card__header" data-i18n="upload.demoTitle">DATASET DEMO</h2>
+          <p class="config-desc" data-i18n="upload.demoDesc">Gere um conjunto de dados de e-commerce realístico com ~22K
+            registros incluindo pedidos, clientes, produtos e pagamentos.</p>
+          <div class="demo-tables">
+            <div class="demo-table-item">📦 <strong>raw_orders</strong> — 10.000 pedidos</div>
+            <div class="demo-table-item">👥 <strong>raw_customers</strong> — 2.000 clientes</div>
+            <div class="demo-table-item">🏷️ <strong>raw_products</strong> — 500 produtos</div>
+            <div class="demo-table-item">💳 <strong>raw_payments</strong> — 10.000 pagamentos</div>
+          </div>
+          <button class="btn btn--primary btn--lg" onclick="loadDemo()" data-i18n="upload.demoBtn">🚀 Carregar
+            Demo</button>
         </div>
-      </section>
-
-      <!-- Volume Breakdown -->
-      <section class="card" id="card-volume">
-        <h2 class="card__header">DATA VOLUME BREAKDOWN</h2>
-        <div class="chart-container chart-container--square">
-          <canvas id="chart-volume"></canvas>
-        </div>
-      </section>
-
-      <!-- Alerts Feed -->
-      <section class="card" id="card-alerts">
-        <h2 class="card__header">ACTIVE ALERTS</h2>
-        <div class="alerts-feed" id="alerts-feed">
-          <!-- populated by JS -->
-        </div>
-      </section>
-
-    </aside>
-
+      </div>
+      <div class="card" style="margin-top:var(--gap)">
+        <h2 class="card__header" data-i18n="upload.sqlTitle">CONSOLE SQL</h2>
+        <textarea class="sql-input" id="sql-input" data-i18n="upload.sqlPlaceholder"
+          placeholder="SELECT * FROM bronze_raw_orders LIMIT 10" rows="3"></textarea>
+        <button class="btn btn--secondary" onclick="runSQL()" data-i18n="upload.sqlRun">▶ Executar</button>
+        <div id="sql-result" style="margin-top:10px"></div>
+      </div>
+    </div>
   </main>
 
+  <!-- Table Detail Modal -->
+  <div class="modal-backdrop" id="modal-backdrop" onclick="closeModal()">
+    <div class="modal" onclick="event.stopPropagation()">
+      <div class="modal__header">
+        <div class="modal__title" id="modal-title">Table Detail</div>
+        <button class="modal__close" onclick="closeModal()">&times;</button>
+      </div>
+      <div class="modal__tabs">
+        <div class="modal__tab active" data-tab="schema" onclick="switchModalTab('schema')">Schema</div>
+        <div class="modal__tab" data-tab="profile" onclick="switchModalTab('profile')">Profile</div>
+        <div class="modal__tab" data-tab="quality" onclick="switchModalTab('quality')">Quality</div>
+        <div class="modal__tab" data-tab="data" onclick="switchModalTab('data')">Sample Data</div>
+      </div>
+      <div class="modal__body">
+        <div class="modal__tab-content active" id="modal-schema"></div>
+        <div class="modal__tab-content" id="modal-profile"></div>
+        <div class="modal__tab-content" id="modal-quality"></div>
+        <div class="modal__tab-content" id="modal-data"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+  <div class="loading-overlay" id="loading-overlay" style="display:none">
+    <div class="loading-spinner"></div>
+    <p class="loading-text" id="loading-text">Processing pipeline...</p>
+  </div>
+
+  <script src="/static/js/i18n.js"></script>
   <script src="/static/js/dashboard.js"></script>
+  <script>applyTranslations();</script>
 </body>
+
 </html>
