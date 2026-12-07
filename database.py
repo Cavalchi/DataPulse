@@ -15,7 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 
 # ── Database Setup ─────────────────────────────────────────────
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "datapulse.db")
+DB_PATH = os.environ.get("DATAPULSE_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "datapulse.db")
 ENGINE = create_engine(f"sqlite:///{DB_PATH}", echo=False)
 Session = sessionmaker(bind=ENGINE)
 Base = declarative_base()

@@ -4,18 +4,23 @@ Flask backend with real ETL pipeline, SQLite persistence, and data quality engin
 """
 
 import os
-import json
 import io
-from datetime import datetime
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from zipfile import BadZipFile
 from flask import Flask, render_template, jsonify, request, send_file, send_from_directory
 import pandas as pd
-from sqlalchemy import text, inspect
+from sqlalchemy import inspect
+from werkzeug.utils import secure_filename
 
-from database import init_db, get_session, get_engine, DataSource, TableRegistry, PipelineRun, QualityScore, Alert, LineageEdge, DataProfile, SchemaSnapshot
+from database import DB_PATH, init_db, get_session, get_engine, DataSource, TableRegistry, PipelineRun, DataProfile, SchemaSnapshot
 from pipeline.engine import PipelineEngine
 from pipeline.demo_data import load_demo_dataset, get_gold_configs
 from pipeline.alerting import AlertEngine
-from pipeline.profiler import DataProfiler
+from pipeline.cleaning import clean_columns, read_csv, read_excel, slug
+from pipeline.insights import current_quality, dataset_tables, issue_counts, lineage_graph
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50MB max upload
@@ -31,10 +36,8 @@ def _validate_table_name(name: str) -> bool:
     """Validate table name to prevent SQL injection."""
     return bool(_TABLE_NAME_RE.match(name)) and len(name) <= 128
 
-_SQL_DANGEROUS = re.compile(
-    r'\b(DROP|DELETE|INSERT|UPDATE|ALTER|CREATE|TRUNCATE|EXEC|EXECUTE|GRANT|REVOKE)\b',
-    re.IGNORECASE
-)
+SQL_TIMEOUT_SEC = 5
+SQL_MAX_ROWS = 500
 
 
 # ── Pages ──────────────────────────────────────────────────────
@@ -48,45 +51,66 @@ def favicon():
 
 
 # ── API: Overview ──────────────────────────────────────────────
+def _source_id():
+    """Dataset picked in the selector (None = all)."""
+    return request.args.get("source_id", type=int)
+
+
 @app.route("/api/overview")
 def api_overview():
     session = get_session()
     try:
+        scope = dataset_tables(session, _source_id())
         tables = session.query(TableRegistry).all()
-        runs = session.query(PipelineRun).all()
-        alerts_active = session.query(Alert).filter_by(resolved=False).count()
-
-        total_rows = sum(t.row_count for t in tables)
+        has_data = len(tables) > 0
+        if scope is not None:
+            tables = [t for t in tables if t.name in scope]
+        runs = _in_scope(session.query(PipelineRun), PipelineRun.target_table, scope).all()
         success_runs = [r for r in runs if r.status == "success"]
-        success_rate = round(len(success_runs) / max(len(runs), 1) * 100, 1)
-        avg_latency = round(sum(r.duration_sec for r in success_runs) / max(len(success_runs), 1), 2)
-        total_processed = sum(r.rows_out for r in runs if r.rows_out)
 
-        latest_quality = session.query(QualityScore).order_by(QualityScore.scored_at.desc()).first()
-        freshness = latest_quality.freshness if latest_quality else 0
-
-        # Layer breakdown
-        layer_counts = {}
+        layer_counts = {layer: {"tables": 0, "rows": 0} for layer in ("bronze", "silver", "gold")}
         for t in tables:
-            layer_counts.setdefault(t.layer, {"tables": 0, "rows": 0})
             layer_counts[t.layer]["tables"] += 1
             layer_counts[t.layer]["rows"] += t.row_count
 
+        # The headline numbers describe the cleaned data, which is what people use
+        silver = [t.name for t in tables if t.layer == "silver"]
+        quality = current_quality(session)
+        scores = [quality[name] for name in silver if name in quality]
+        suspicious, issues, needs_reprocess = 0, [], False
+        for name in silver:
+            found = issue_counts(session, name)
+            if found is None:
+                needs_reprocess = True
+                continue
+            rows, counts = found
+            suspicious += rows
+            issues += [{"table": name, "issue": issue, "rows": n} for issue, n in counts.items()]
+        profiles = session.query(DataProfile).filter(DataProfile.table_name.in_(silver)).all()
+        cells = sum(p.total_count for p in profiles)
+        empty = sorted((p for p in profiles if p.null_count), key=lambda p: -p.null_pct)
+
         return jsonify({
-            "total_tables": len(tables),
-            "total_rows": total_rows,
-            "total_runs": len(runs),
-            "success_rate": success_rate,
-            "avg_latency_sec": avg_latency,
-            "active_alerts": alerts_active,
-            "freshness_score": round(freshness, 1),
-            "total_processed": total_processed,
-            "runs_today": len([r for r in runs if r.started_at and r.started_at.date() == datetime.utcnow().date()]),
+            "has_data": has_data,
+            "tables": sorted(t.name for t in tables),
             "layer_counts": layer_counts,
-            "has_data": len(tables) > 0,
+            "success_rate": round(len(success_runs) / max(len(runs), 1) * 100, 1),
+            "quality_score": round(sum(s["overall"] for s in scores) / len(scores), 1) if scores else None,
+            "freshness_score": round(min(s["freshness"] for s in scores), 1) if scores else None,
+            "loaded_at": min(s["loaded_at"] for s in scores).isoformat() if scores else None,
+            "duplicates": max(layer_counts["bronze"]["rows"] - layer_counts["silver"]["rows"], 0),
+            "suspicious": suspicious,
+            "needs_reprocess": needs_reprocess,
+            "issues": sorted(issues, key=lambda i: -i["rows"]),
+            "empty_pct": round(sum(p.null_count for p in profiles) / cells * 100, 2) if cells else 0,
+            "empty_columns": [{"table": p.table_name, "column": p.column_name, "pct": p.null_pct} for p in empty[:8]],
         })
     finally:
         session.close()
+
+
+def _in_scope(query, column, scope):
+    return query if scope is None else query.filter(column.in_(scope))
 
 
 # ── API: Sources (datasets) ────────────────────────────────────
@@ -98,18 +122,13 @@ def api_sources():
         sources = session.query(DataSource).order_by(DataSource.created_at.desc()).all()
         result = []
         for s in sources:
-            # Count tables per source
-            table_count = session.query(TableRegistry).filter_by(source_id=s.id).count()
-            total_rows = sum(
-                t.row_count for t in session.query(TableRegistry).filter_by(source_id=s.id).all()
-            )
+            tables = _in_scope(session.query(TableRegistry), TableRegistry.name, dataset_tables(session, s.id)).all()
             result.append({
                 "id": s.id,
                 "name": s.name,
                 "source_type": s.source_type,
                 "row_count": s.row_count,
-                "table_count": table_count,
-                "total_rows": total_rows,
+                "table_count": len(tables),
                 "schema": s.original_schema,
                 "created_at": s.created_at.isoformat() if s.created_at else None,
             })
@@ -123,20 +142,15 @@ def api_sources():
 def api_layers():
     session = get_session()
     try:
-        source_id = request.args.get("source_id", type=int)
         query = session.query(TableRegistry).order_by(TableRegistry.layer, TableRegistry.name)
-        if source_id:
-            query = query.filter_by(source_id=source_id)
-        tables = query.all()
+        tables = _in_scope(query, TableRegistry.name, dataset_tables(session, _source_id())).all()
+        quality = current_quality(session)
         result = {"bronze": [], "silver": [], "gold": []}
         for t in tables:
-            latest_q = session.query(QualityScore).filter_by(table_name=t.name).order_by(QualityScore.scored_at.desc()).first()
+            score = quality[t.name]["overall"] if t.name in quality else None
             status = "healthy"
-            if latest_q:
-                if latest_q.overall < 70:
-                    status = "error"
-                elif latest_q.overall < 85:
-                    status = "warning"
+            if score is not None and score < AlertEngine.THRESHOLDS["quality_warning"]:
+                status = "error" if score < AlertEngine.THRESHOLDS["quality_error"] else "warning"
 
             result.setdefault(t.layer, []).append({
                 "name": t.name,
@@ -144,35 +158,11 @@ def api_layers():
                 "rows": t.row_count,
                 "columns": t.column_count,
                 "status": status,
-                "quality_score": round(latest_q.overall, 1) if latest_q else None,
+                "quality_score": round(score, 1) if score is not None else None,
                 "last_updated": t.last_updated.isoformat() if t.last_updated else None,
                 "parent": t.parent_table,
             })
         return jsonify(result)
-    finally:
-        session.close()
-
-
-# ── API: Throughput ────────────────────────────────────────────
-@app.route("/api/throughput")
-def api_throughput():
-    session = get_session()
-    try:
-        runs = session.query(PipelineRun).filter(
-            PipelineRun.status == "success"
-        ).order_by(PipelineRun.completed_at.desc()).limit(50).all()
-
-        data = []
-        for r in reversed(runs):
-            data.append({
-                "time": r.completed_at.strftime("%H:%M") if r.completed_at else "",
-                "pipeline": r.pipeline_name,
-                "rows_in": r.rows_in or 0,
-                "rows_out": r.rows_out or 0,
-                "duration": r.duration_sec or 0,
-                "layer_to": r.layer_to,
-            })
-        return jsonify(data)
     finally:
         session.close()
 
@@ -182,43 +172,12 @@ def api_throughput():
 def api_quality():
     session = get_session()
     try:
-        # Get latest quality per table
-        tables = session.query(TableRegistry).all()
-        scores_by_table = []
-        totals = {"completeness": [], "accuracy": [], "consistency": [], "freshness": [], "uniqueness": [], "overall": []}
-
-        for t in tables:
-            latest = session.query(QualityScore).filter_by(table_name=t.name).order_by(QualityScore.scored_at.desc()).first()
-            if latest:
-                entry = {
-                    "table": t.name, "layer": t.layer,
-                    "completeness": latest.completeness, "accuracy": latest.accuracy,
-                    "consistency": latest.consistency, "freshness": latest.freshness,
-                    "uniqueness": latest.uniqueness, "overall": latest.overall,
-                    "scored_at": latest.scored_at.isoformat() if latest.scored_at else None,
-                }
-                scores_by_table.append(entry)
-                for k in totals:
-                    totals[k].append(getattr(latest, k))
-
-        avg = {k: round(sum(v) / max(len(v), 1), 1) for k, v in totals.items()}
-        return jsonify({"averages": avg, "by_table": scores_by_table})
-    finally:
-        session.close()
-
-
-@app.route("/api/quality/<table_name>")
-def api_quality_detail(table_name):
-    session = get_session()
-    try:
-        scores = session.query(QualityScore).filter_by(table_name=table_name).order_by(QualityScore.scored_at.desc()).limit(20).all()
-        return jsonify([{
-            "completeness": s.completeness, "accuracy": s.accuracy,
-            "consistency": s.consistency, "freshness": s.freshness,
-            "uniqueness": s.uniqueness, "overall": s.overall,
-            "scored_at": s.scored_at.isoformat() if s.scored_at else None,
-            "details": s.details,
-        } for s in scores])
+        quality = current_quality(session)
+        query = session.query(TableRegistry).order_by(TableRegistry.layer, TableRegistry.name)
+        tables = _in_scope(query, TableRegistry.name, dataset_tables(session, _source_id())).all()
+        return jsonify({"by_table": [
+            {"table": t.name, "layer": t.layer, **quality[t.name]} for t in tables if t.name in quality
+        ]})
     finally:
         session.close()
 
@@ -228,7 +187,8 @@ def api_quality_detail(table_name):
 def api_runs():
     session = get_session()
     try:
-        runs = session.query(PipelineRun).order_by(PipelineRun.started_at.desc()).limit(50).all()
+        scoped = _in_scope(session.query(PipelineRun), PipelineRun.target_table, dataset_tables(session, _source_id()))
+        runs = scoped.order_by(PipelineRun.started_at.desc()).limit(50).all()
         return jsonify([{
             "id": r.id, "pipeline": r.pipeline_name,
             "source": r.source_table, "target": r.target_table,
@@ -238,22 +198,30 @@ def api_runs():
             "duration_sec": r.duration_sec,
             "error": r.error_message,
             "transforms": r.transformations_applied,
-            "started_at": r.started_at.strftime("%Y-%m-%d %H:%M:%S") if r.started_at else None,
-            "completed_at": r.completed_at.strftime("%Y-%m-%d %H:%M:%S") if r.completed_at else None,
+            "started_at": r.started_at.isoformat() if r.started_at else None,
+            "completed_at": r.completed_at.isoformat() if r.completed_at else None,
         } for r in runs])
     finally:
         session.close()
 
 
 # ── API: Alerts ────────────────────────────────────────────────
+def _alert_scope():
+    session = get_session()
+    try:
+        return dataset_tables(session, _source_id())
+    finally:
+        session.close()
+
+
 @app.route("/api/alerts")
 def api_alerts():
-    return jsonify(AlertEngine.get_active(limit=30))
+    return jsonify(AlertEngine.get_active(limit=30, tables=_alert_scope()))
 
 
 @app.route("/api/alerts/summary")
 def api_alerts_summary():
-    return jsonify(AlertEngine.get_summary())
+    return jsonify(AlertEngine.get_summary(tables=_alert_scope()))
 
 
 @app.route("/api/table/<table_name>/detail")
@@ -264,7 +232,7 @@ def api_table_detail(table_name):
         reg = session.query(TableRegistry).filter_by(name=table_name).first()
         if not reg:
             return jsonify({"error": "Table not found"}), 404
-        quality = session.query(QualityScore).filter_by(table_name=table_name).order_by(QualityScore.scored_at.desc()).first()
+        quality = current_quality(session).get(table_name)
         profiles = session.query(DataProfile).filter_by(table_name=table_name).all()
         schema = session.query(SchemaSnapshot).filter_by(table_name=table_name).order_by(SchemaSnapshot.created_at.desc()).first()
         try:
@@ -277,9 +245,7 @@ def api_table_detail(table_name):
             "rows": reg.row_count, "columns": reg.column_count,
             "last_updated": reg.last_updated.isoformat() if reg.last_updated else None,
             "schema": schema.columns if schema else [],
-            "quality": {"completeness": quality.completeness, "accuracy": quality.accuracy,
-                        "consistency": quality.consistency, "freshness": quality.freshness,
-                        "uniqueness": quality.uniqueness, "overall": quality.overall} if quality else None,
+            "quality": quality,
             "profiles": [{"column": p.column_name, "type": p.data_type, "nulls": p.null_pct,
                           "uniques": p.unique_pct, "min": p.min_value, "max": p.max_value,
                           "mean": p.mean_value} for p in profiles],
@@ -300,25 +266,7 @@ def api_resolve_alert(alert_id):
 def api_lineage():
     session = get_session()
     try:
-        edges = session.query(LineageEdge).all()
-        nodes = set()
-        links = []
-        for e in edges:
-            nodes.add(e.source_table)
-            nodes.add(e.target_table)
-            links.append({
-                "source": e.source_table, "target": e.target_table,
-                "transformation": e.transformation, "description": e.description,
-            })
-        # Determine node layer
-        node_list = []
-        for n in nodes:
-            layer = "source"
-            if n.startswith("bronze_"): layer = "bronze"
-            elif n.startswith("silver_"): layer = "silver"
-            elif n.startswith("gold_"): layer = "gold"
-            node_list.append({"id": n, "layer": layer})
-        return jsonify({"nodes": node_list, "links": links})
+        return jsonify(lineage_graph(session, _source_id()))
     finally:
         session.close()
 
@@ -384,21 +332,27 @@ def api_sql():
     query = data.get("query", "").strip()
     if not query:
         return jsonify({"error": "No query provided"}), 400
-    # Safety: only allow SELECT, block dangerous keywords
     if not query.upper().startswith("SELECT"):
         return jsonify({"error": "Only SELECT queries allowed"}), 403
-    if _SQL_DANGEROUS.search(query):
-        return jsonify({"error": "Dangerous SQL keywords detected"}), 403
     if len(query) > 2000:
         return jsonify({"error": "Query too long (max 2000 chars)"}), 400
-    engine = get_engine()
     try:
-        df = pd.read_sql(query, engine)
-        return jsonify({
-            "columns": list(df.columns),
-            "rows": df.fillna("").values.tolist()[:500],
-            "row_count": len(df),
-        })
+        # Read-only connection: SQLite itself refuses any write
+        with closing(sqlite3.connect(f"{Path(DB_PATH).resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            deadline = time.monotonic() + SQL_TIMEOUT_SEC
+            conn.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
+            cursor = conn.execute(query)
+            rows = cursor.fetchmany(SQL_MAX_ROWS + 1)
+            return jsonify({
+                "columns": [c[0] for c in cursor.description],
+                "rows": rows[:SQL_MAX_ROWS],
+                "row_count": min(len(rows), SQL_MAX_ROWS),
+                "truncated": len(rows) > SQL_MAX_ROWS,
+            })
+    except sqlite3.OperationalError as e:
+        if str(e) == "interrupted":
+            return jsonify({"error": f"Query stopped after {SQL_TIMEOUT_SEC}s"}), 408
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
@@ -410,40 +364,24 @@ def api_upload():
         return jsonify({"error": "Nenhum arquivo enviado"}), 400
 
     file = request.files["file"]
-    filename = file.filename.lower()
-    ext = os.path.splitext(filename)[1]
+    filename = secure_filename(file.filename)
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in {".csv", ".xlsx"}:
+        return jsonify({"error": "Formato não suportado. Use CSV (.csv) ou Excel (.xlsx)."}), 400
 
-    SUPPORTED = {".csv", ".xlsx", ".xls"}
-    if ext not in SUPPORTED:
-        return jsonify({
-            "error": f"Formato '{ext}' não suportado. Use: CSV (.csv) ou Excel (.xlsx, .xls)"
-        }), 400
-
-    file_path = os.path.join(UPLOAD_DIR, file.filename)
+    file_path = os.path.join(UPLOAD_DIR, filename)
     file.save(file_path)
 
     try:
         results_all = []
+        base = slug(os.path.splitext(filename)[0])
 
         if ext == ".csv":
-            # Single CSV
-            source_name = os.path.splitext(file.filename)[0].lower().replace(" ", "_").replace("-", "_")
-            df = pd.read_csv(file_path, encoding_errors="replace")
-            results_all.append(_ingest_dataframe(source_name, df, file_path, "csv"))
-
-        elif ext in (".xlsx", ".xls"):
-            # Excel: read all sheets
-            import openpyxl
-            xls = pd.ExcelFile(file_path)
-            sheets = xls.sheet_names
-
-            for sheet_name in sheets:
-                df = pd.read_excel(file_path, sheet_name=sheet_name)
-                if df.empty or len(df.columns) < 2:
-                    continue  # Skip empty/header-only sheets
-                # Clean name: filename + sheet name
-                base = os.path.splitext(file.filename)[0].lower().replace(" ", "_").replace("-", "_")
-                source_name = f"{base}_{sheet_name.lower().replace(' ', '_')}" if len(sheets) > 1 else base
+            results_all.append(_ingest_dataframe(base, read_csv(file_path), file_path, "csv"))
+        else:
+            sheets = read_excel(file_path)
+            for sheet_name, df in sheets.items():
+                source_name = f"{base}_{slug(sheet_name)}" if len(sheets) > 1 else base
                 results_all.append(_ingest_dataframe(source_name, df, file_path, "excel"))
 
         if not results_all:
@@ -453,19 +391,26 @@ def api_upload():
         return jsonify({
             "success": True,
             "sources": [r["source"] for r in results_all],
+            "source_ids": [r["source_id"] for r in results_all],
             "rows": total_rows,
             "sheets": len(results_all),
             "details": results_all,
         })
+    except (ValueError, BadZipFile) as e:  # unreadable or malformed file
+        return jsonify({"error": f"Não foi possível ler o arquivo: {e}"}), 400
     except Exception as e:
-        import traceback
-        return jsonify({"error": f"Erro ao processar arquivo: {str(e)}", "traceback": traceback.format_exc()}), 500
+        app.logger.exception("Upload failed")
+        return jsonify({"error": f"Erro ao processar arquivo: {e}"}), 500
+
+
+@app.errorhandler(413)
+def file_too_large(_):
+    return jsonify({"error": "Arquivo maior que o limite de 50 MB."}), 413
 
 
 def _ingest_dataframe(source_name, df, file_path, source_type):
     """Ingest a single DataFrame into the pipeline."""
-    # Clean column names
-    df.columns = [str(c).strip().lower().replace(" ", "_").replace("-", "_") for c in df.columns]
+    df.columns = clean_columns(df.columns)
 
     session = get_session()
     try:
@@ -485,8 +430,9 @@ def _ingest_dataframe(source_name, df, file_path, source_type):
     finally:
         session.close()
 
-    PipelineEngine.run_full_pipeline(source_name, df, source_id=source_id)
-    return {"source": source_name, "rows": len(df), "columns": len(df.columns)}
+    bronze_table, _ = PipelineEngine.ingest_bronze(source_name, df, source_id)
+    PipelineEngine.clean_silver(bronze_table)
+    return {"source": source_name, "source_id": source_id, "rows": len(df), "columns": len(df.columns)}
 
 
 # ── API: Run Pipeline ──────────────────────────────────────────
@@ -512,15 +458,9 @@ def api_pipeline_run():
             for bt in tables:
                 _, run = PipelineEngine.clean_silver(bt)
                 runs.append(run.id)
-            # Re-run gold
-            from pipeline.demo_data import get_gold_configs
-            for gc in get_gold_configs():
-                try:
-                    _, run = PipelineEngine.aggregate_gold(gc["name"], gc["query"], gc.get("description", ""))
-                    runs.append(run.id)
-                except Exception:
-                    pass
-            return jsonify({"success": True, "runs": runs})
+            gold_runs, failed = PipelineEngine.run_gold(get_gold_configs())
+            return jsonify({"success": not failed, "runs": runs + gold_runs,
+                            "error": f"Gold tables failed: {', '.join(failed)}" if failed else None})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -531,27 +471,19 @@ def api_demo_load():
     """Load the demo e-commerce dataset and run full pipeline."""
     try:
         sources = load_demo_dataset()
-        all_results = {}
 
         # Phase 1: Ingest all sources through Bronze → Silver
         for name, info in sources.items():
             bronze_table, _ = PipelineEngine.ingest_bronze(name, info["df"], info["source_id"])
-            silver_table, _ = PipelineEngine.clean_silver(bronze_table)
-            all_results[name] = {"bronze": bronze_table, "silver": silver_table}
+            PipelineEngine.clean_silver(bronze_table)
 
         # Phase 2: Run Gold aggregations (need all silver tables to exist first)
-        gold_results = []
-        for gc in get_gold_configs():
-            try:
-                gold_table, _ = PipelineEngine.aggregate_gold(gc["name"], gc["query"], gc.get("description", ""))
-                gold_results.append(gold_table)
-            except Exception as e:
-                gold_results.append(f"FAILED: {gc['name']} - {str(e)}")
-
-        return jsonify({"success": True, "sources": list(sources.keys()), "gold_tables": gold_results})
+        _, failed = PipelineEngine.run_gold(get_gold_configs())
+        return jsonify({"success": not failed, "sources": list(sources.keys()),
+                        "error": f"Gold tables failed: {', '.join(failed)}" if failed else None})
     except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+        app.logger.exception("Demo load failed")
+        return jsonify({"error": str(e)}), 500
 
 
 # ── API: Export ────────────────────────────────────────────────
@@ -586,4 +518,5 @@ if __name__ == "__main__":
     init_db()
     print("\n  DataPulse v2 -- Pipeline Intelligence Platform")
     print("  http://localhost:5000\n")
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    # No login yet: keep it reachable only from this computer
+    app.run(host="127.0.0.1", port=5000)

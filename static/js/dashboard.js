@@ -1,609 +1,681 @@
 /* ══════════════════════════════════════════════════════════════
-   DataPulse v2.1 — Gold-Powered Analytics Dashboard
+   DataPulse: screens, navigation and actions
    ══════════════════════════════════════════════════════════════ */
-Chart.defaults.font.family = "'JetBrains Mono', monospace";
-Chart.defaults.font.size = 11;
-Chart.defaults.color = "#b4b1cf";
-Chart.defaults.plugins.legend.labels.boxWidth = 10;
-Chart.defaults.plugins.legend.labels.padding = 12;
-Chart.defaults.plugins.legend.labels.usePointStyle = true;
+const byId = id => document.getElementById(id);
+const DIMENSIONS = ["completeness", "accuracy", "consistency", "uniqueness", "freshness"];
+const LOW_SCORE = 90;
+const REFRESH_MS = 15000;
 
-const C = { cyan:"#00f2ff", blue:"#3b82f6", green:"#10b981", amber:"#ff9a00", red:"#f43f5e", purple:"#b829ea", gold:"#ff9a00", silver:"#a6b2d1", bronze:"#ff512f", grid:"rgba(139, 92, 246, 0.15)" };
-let revenueChart=null, productsChart=null, segmentsChart=null, paymentsChart=null;
-let currentSourceId=null; // null = show all, number = filter to specific source
-let sourcesList=[];
+let currentSourceId = null; // null = every dataset
+let sourcesList = [];
+let view3d = null, view3dKey = ""; // the 3D scene on screen and the data it shows
+let visit = 0; // grows on every navigation, so late answers of the previous screen are ignored
+let revenueChart = null;
 
-function fmt(n){ if(n==null)return"—"; if(typeof n==="string")n=parseFloat(n); if(isNaN(n))return"—"; if(n>=1e6)return(n/1e6).toFixed(1)+"M"; if(n>=1e3)return(n/1e3).toFixed(1)+"K"; return n.toLocaleString(); }
-function money(n){ if(n==null)return"—"; return"R$ "+Number(n).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}); }
-function hexA(h,a){ return`rgba(${parseInt(h.slice(1,3),16)},${parseInt(h.slice(3,5),16)},${parseInt(h.slice(5,7),16)},${a})`; }
-function qualityColor(v){ return v>=90?C.green:v>=75?C.amber:C.red; }
-function timeAgo(iso){ const s=Math.floor((Date.now()-new Date(iso))/1000); if(s<60)return s+"s ago"; if(s<3600)return Math.floor(s/60)+"min ago"; if(s<86400)return Math.floor(s/3600)+"h ago"; return Math.floor(s/86400)+"d ago"; }
-async function api(u,o){ return(await fetch(u,o)).json(); }
-function showToast(m,t="info"){ const c=document.getElementById("toast-container"),d=document.createElement("div"); d.className=`toast toast--${t}`; d.textContent=m; c.appendChild(d); setTimeout(()=>d.remove(),4000); }
-function showLoading(t){ document.getElementById("loading-text").textContent=t; document.getElementById("loading-overlay").style.display="flex"; }
-function hideLoading(){ document.getElementById("loading-overlay").style.display="none"; }
-function updateClock(){ const n=new Date(); document.getElementById("clock").textContent=n.toLocaleTimeString("en-US",{hour12:false})+" · "+n.toLocaleDateString("en-US",{weekday:"short",day:"2-digit",month:"short"}); }
+// ── Formatting ────────────────────────────────────────────────
+function locale() { return { pt: "pt-BR", en: "en-US", es: "es-ES" }[currentLang]; }
+function full(n, digits = 0) { return Number(n || 0).toLocaleString(locale(), { maximumFractionDigits: digits, useGrouping: "always" }); }
+function money(n, digits = 2) { return Number(n || 0).toLocaleString(locale(), { style: "currency", currency: "BRL", minimumFractionDigits: digits, maximumFractionDigits: digits }); }
+/** Scores round down, so 89.9 never looks like a 90 */
+function score(n) { return full(Math.floor(n || 0)); }
+/** "2025-05-10 04:52:41.000000" → "2025-05-10 04:52:41" */
+function tidyDate(value) { return typeof value === "string" ? value.replace(/^(\d{4}-\d\d-\d\d)( 00:00:00| \d\d:\d\d:\d\d)?(\.0+)?$/, (m, day, time) => day + (time && time !== " 00:00:00" ? time : "")) : value; }
+function compact(n) { return Number(n || 0).toLocaleString(locale(), { notation: "compact", maximumFractionDigits: 1 }); }
+function dateTime(iso) { return iso ? parseUtc(iso).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }) : ""; }
+// The server sends UTC times without the "Z"
+function parseUtc(iso) { return new Date(iso + "Z"); }
+function timeAgo(iso) {
+  const seconds = Math.max(0, (Date.now() - parseUtc(iso)) / 1000);
+  if (!(seconds >= 60)) return new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(0, "second"); // "agora"
+  const [size, unit] = [[86400, "day"], [3600, "hour"], [60, "minute"]].find(([size]) => seconds >= size);
+  return new Intl.RelativeTimeFormat(locale()).format(-Math.floor(seconds / size), unit);
+}
+function plainName(table) { return (table || "").replace(/^(bronze|silver|gold)_/, ""); }
+function escapeHtml(value) { return value == null ? "" : String(value).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`); }
+function icon(name) { return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`; }
 
-// ── Dataset Selector ──────────────────────────────────────────
-async function loadSources(){
-  sourcesList=await api("/api/sources");
-  const sel=document.getElementById("dataset-selector");
-  if(!sourcesList.length){ sel.style.display="none"; return; }
-  sel.style.display="block";
-  renderSourceDropdown();
-  // Auto-select first source if none selected
-  if(!currentSourceId && sourcesList.length){
-    selectSource(sourcesList[0].id,false);
-  }
+/** A colour token as "rgb(r, g, b)", which Chart.js and Three.js understand */
+function cssColor(token) {
+  const ctx = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d");
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(token);
+  ctx.fillRect(0, 0, 1, 1);
+  return `rgb(${[...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ")})`;
 }
 
-function renderSourceDropdown(){
-  const dropdown=document.getElementById("dataset-dropdown");
-  const current=sourcesList.find(s=>s.id===currentSourceId);
-  if(current){
-    document.getElementById("dataset-name").textContent=current.name;
-    document.getElementById("dataset-meta").textContent=`${current.source_type.toUpperCase()} · ${fmt(current.row_count)} registros · ${current.table_count} tabelas`;
-  }
-  dropdown.innerHTML=sourcesList.map(s=>`
-    <div class="dataset-item ${s.id===currentSourceId?'active':''}" onclick="selectSource(${s.id})">
-      <div>
-        <div class="dataset-item__name">📂 ${escapeHtml(s.name)}</div>
-        <div class="dataset-item__info">${s.source_type.toUpperCase()} · ${fmt(s.row_count)} registros originais · ${s.table_count} tabelas</div>
-      </div>
-      <span class="dataset-item__badge">${fmt(s.total_rows)} total</span>
-    </div>`).join("");
+// ── Server ────────────────────────────────────────────────────
+async function api(url, options) { return (await fetch(url, options)).json(); }
+/** Same as api(), limited to the dataset picked in the selector */
+function scopedApi(url) { return api(currentSourceId ? `${url}?source_id=${currentSourceId}` : url); }
+
+// ── Building blocks ───────────────────────────────────────────
+/** columns: [{title, quiet, num, cell(row) → safe HTML}]; quiet hides the title on screen. On a phone every row becomes a labelled block. */
+function table(columns, rows) {
+  const cls = c => (c.num ? ' class="num"' : "");
+  return `<table class="table">
+    <thead><tr>${columns.map(c => `<th scope="col"${cls(c)}>${c.quiet ? `<span class="visually-hidden">${c.title}</span>` : c.title}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(row => `<tr>${columns.map(c => `<td${cls(c)} data-label="${c.quiet ? "" : c.title}">${c.cell(row)}</td>`).join("")}</tr>`).join("")}</tbody>
+  </table>`;
+}
+/** Rows straight from the database: any number of columns, scrolls sideways */
+function rawTable(columns, rows, cell = escapeHtml) {
+  return `<div class="scroll" tabindex="0"><table class="table table--raw">
+    <thead><tr>${columns.map(c => `<th scope="col">${escapeHtml(c)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(row => `<tr>${row.map((value, i) => `<td>${cell(value, i)}</td>`).join("")}</tr>`).join("")}</tbody>
+  </table></div>`;
+}
+/** Only long names may break, so they do not push columns off the screen */
+function nameHtml(name) {
+  return name.length > 26 ? `<span class="long-name">${escapeHtml(name).replaceAll("_", "_<wbr>")}</span>` : escapeHtml(name);
+}
+function tableLink(name, label = plainName(name)) {
+  return `<button type="button" class="link" data-table="${escapeHtml(name)}" onclick="openTableDetail(this.dataset.table)">${nameHtml(label)}</button>`;
+}
+/** items: [{label, value, text}]. The length is the only thing to compare, so one colour is enough. */
+function bars(items, max = Math.max(...items.map(i => i.value), 1)) {
+  return `<dl class="bars">${items.map(i => `<div>
+    <dt>${i.label}</dt><dd>${i.text}</dd>
+    <span class="bars__track" aria-hidden="true"><span style="transform:scaleX(${Math.max(0, i.value / max)})"></span></span>
+  </div>`).join("")}</dl>`;
+}
+function emptyNote(key) { return `<p class="empty-note">${t(key)}</p>`; }
+function allClear(key) { return `<p class="empty-note state state--good">${icon("check")}${t(key)}</p>`; }
+function scoreState(value) {
+  const level = value >= LOW_SCORE ? "good" : value >= 75 ? "fair" : "bad";
+  return `<span class="state state--${level}">${icon(level === "good" ? "check" : "alert")}${t(`score.${level}`)}</span>`;
 }
 
-function toggleDatasetDropdown(){
-  const dd=document.getElementById("dataset-dropdown");
-  const arrow=document.getElementById("dataset-arrow");
-  dd.classList.toggle("open");
-  arrow.classList.toggle("open");
+function showToast(message, type = "info") {
+  const toast = document.createElement("div");
+  toast.className = `toast toast--${type}`;
+  toast.textContent = message;
+  byId("toast-container").append(toast);
+  setTimeout(() => toast.remove(), type === "error" ? 9000 : 4000);
 }
 
-function selectSource(id,reload=true){
-  currentSourceId=id;
-  renderSourceDropdown();
-  // Close dropdown
-  document.getElementById("dataset-dropdown").classList.remove("open");
-  document.getElementById("dataset-arrow").classList.remove("open");
-  if(reload){
-    // Reload current page with the new source filter
-    const activePage=document.querySelector(".page.active");
-    if(activePage){
-      const page=activePage.id.replace("page-","");
-      navigate(page);
-    }
+/** Runs a slow action behind the "working" dialog and reports any failure */
+async function withBusy(message, action) {
+  const dialog = byId("loading-overlay");
+  byId("loading-text").textContent = message;
+  dialog.showModal();
+  try {
+    const result = await action();
+    if (result.success) return result;
+    showToast(t("error.generic", { msg: result.error }), "error");
+  } catch (e) {
+    console.error(e);
+    showToast(t("error.server"), "error");
+  } finally {
+    dialog.close();
   }
+  return null;
 }
 
-// Close dropdown when clicking outside
-document.addEventListener("click",e=>{
-  const sel=document.getElementById("dataset-selector");
-  if(sel && !sel.contains(e.target)){
-    document.getElementById("dataset-dropdown")?.classList.remove("open");
-    document.getElementById("dataset-arrow")?.classList.remove("open");
-  }
+// ── Dataset selector ──────────────────────────────────────────
+async function loadSources() {
+  sourcesList = await api("/api/sources");
+  byId("dataset-selector").hidden = !sourcesList.length;
+}
+
+function renderSourceDropdown() {
+  const total = sourcesList.reduce((sum, s) => sum + s.row_count, 0);
+  const options = [{ id: null, name: t("ds.all"), row_count: total }, ...sourcesList];
+  byId("dataset-name").textContent = options.find(s => s.id === currentSourceId).name;
+  byId("dataset-dropdown").innerHTML = options.map(s => `
+    <button type="button" ${s.id === currentSourceId ? 'aria-current="true"' : ""} onclick="selectSource(${s.id})">
+      <span>${escapeHtml(s.name)}</span><span class="num">${t("ds.rows", { n: full(s.row_count) })}</span>
+    </button>`).join("");
+}
+
+function setDropdown(open) {
+  byId("dataset-dropdown").hidden = !open;
+  byId("dataset-current").setAttribute("aria-expanded", open);
+}
+function toggleDatasetDropdown() { setDropdown(byId("dataset-dropdown").hidden); }
+function setMenu(open) {
+  byId("topbar").classList.toggle("topbar--open", open);
+  byId("menu-toggle").setAttribute("aria-expanded", open);
+}
+function selectSource(id) {
+  setDropdown(false);
+  navigate(currentPage(), id);
+  byId("dataset-current").focus();
+}
+document.addEventListener("click", e => { if (!byId("dataset-selector").contains(e.target)) setDropdown(false); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (!byId("dataset-dropdown").hidden) { setDropdown(false); byId("dataset-current").focus(); }
+  setMenu(false);
 });
 
-// ── Router ────────────────────────────────────────────────────
-function navigate(p){
-  document.querySelectorAll(".page").forEach(e=>e.classList.remove("active"));
-  document.querySelectorAll(".nav-item").forEach(e=>e.classList.remove("active"));
-  document.getElementById("page-"+p)?.classList.add("active");
-  document.querySelector(`[data-page="${p}"]`)?.classList.add("active");
-  if(p==="dashboard") loadDashboard();
-  else if(p==="bronze") loadLayerPage("bronze");
-  else if(p==="silver") loadLayerPage("silver");
-  else if(p==="gold") loadLayerPage("gold");
-  else if(p==="runs") loadRuns();
-  else if(p==="quality") loadQualityPage();
-  else if(p==="alerts") loadAlertsPage();
-  else if(p==="lineage") loadLineagePage();
+// ── Router: "#page" or "#page/dataset", so links, reload and the back button work ──
+const PAGES = {
+  dashboard: loadDashboard, lineage: loadLineagePage, quality: loadQualityPage, alerts: loadAlertsPage,
+  bronze: () => loadLayerPage("bronze"), silver: () => loadLayerPage("silver"), gold: () => loadLayerPage("gold"),
+  sql: () => {}, runs: loadRuns, upload: () => {},
+};
+function routeHash(page, sourceId) { return `#${page}${sourceId ? `/${sourceId}` : ""}`; }
+function currentPage() {
+  const page = location.hash.slice(1).split("/")[0];
+  return Object.hasOwn(PAGES, page) ? page : "dashboard";
 }
-document.querySelectorAll(".nav-item").forEach(i=>i.addEventListener("click",()=>navigate(i.dataset.page)));
-
-// ── DASHBOARD (Gold-powered) ──────────────────────────────────
-async function loadDashboard(){
-  const ov = await api("/api/overview");
-  if(!ov.has_data){ document.getElementById("empty-state").style.display="flex"; document.getElementById("dashboard-content").style.display="none"; return; }
-  document.getElementById("empty-state").style.display="none";
-  document.getElementById("dashboard-content").style.display="block";
-
-  // Medallion flow
-  const lc=ov.layer_counts||{};
-  for(const l of["bronze","silver","gold"]){
-    const info=lc[l]||{rows:0,tables:0};
-    document.getElementById(`flow-${l}-rows`).textContent=fmt(info.rows);
-    document.getElementById(`flow-${l}-tables`).textContent=info.tables+" tables";
-    const badge=document.getElementById(`badge-${l}`);
-    if(badge) badge.textContent=info.tables;
-  }
-  document.getElementById("freshness-badge").textContent="FRESHNESS "+ov.freshness_score+"/100";
-  document.getElementById("kpi-quality").textContent=Math.round(ov.freshness_score)+"/100";
-  document.getElementById("kpi-status").textContent=ov.success_rate+"%";
-
-  // Load Gold data for charts
-  const warnings = [];
-  try{ await loadRevenueChart(); }catch(e){ warnings.push({table:"gold_daily_revenue",msg:"Revenue trend unavailable: "+e.message}); }
-  try{ await loadProductsChart(); }catch(e){ warnings.push({table:"gold_product_performance",msg:"Product performance unavailable"}); }
-  try{ await loadSegmentsChart(); }catch(e){ warnings.push({table:"gold_customer_segments",msg:"Customer segments unavailable"}); }
-  try{ await loadPaymentsChart(); }catch(e){ warnings.push({table:"gold_payment_analysis",msg:"Payment analysis unavailable"}); }
-
-  // Data sufficiency warnings
-  const wCard=document.getElementById("sufficiency-card");
-  const wDiv=document.getElementById("sufficiency-warnings");
-  if(warnings.length>0){
-    wCard.style.display="block";
-    wDiv.innerHTML=warnings.map(w=>`<div class="alert-item alert-item--warning"><span class="alert-item__icon">⚠️</span><div class="alert-item__content"><div class="alert-item__msg">${w.msg}</div><div class="alert-item__time">Table: ${w.table}</div></div></div>`).join("");
-  }else{ wCard.style.display="none"; }
-
-  // Load alerts feed on dashboard
-  try{ await loadDashboardAlerts(); }catch(e){ console.warn("Alerts feed error:",e); }
+function navigate(page, sourceId = currentSourceId) {
+  const hash = routeHash(page, sourceId);
+  if (location.hash === hash) showRoute(); else location.hash = hash;
 }
 
-async function loadRevenueChart(){
-  const d=await api("/api/explore/gold_daily_revenue?limit=90");
-  if(d.error) throw new Error(d.error);
-  const dateIdx=d.columns.indexOf("date"), revIdx=d.columns.indexOf("revenue"), ordIdx=d.columns.indexOf("total_orders"), custIdx=d.columns.indexOf("unique_customers");
-  const rows=d.rows.slice().reverse();
-  const labels=rows.map(r=>r[dateIdx]||""), revenue=rows.map(r=>parseFloat(r[revIdx])||0), orders=rows.map(r=>parseInt(r[ordIdx])||0);
-  // KPIs
-  const totalRev=revenue.reduce((a,b)=>a+b,0), totalOrd=orders.reduce((a,b)=>a+b,0);
-  document.getElementById("kpi-revenue").textContent=money(totalRev);
-  document.getElementById("kpi-orders").textContent=fmt(totalOrd);
-  document.getElementById("kpi-aov").textContent=money(totalOrd>0?totalRev/totalOrd:0);
-  const uniqueCust=rows.reduce((a,r)=>a+(parseInt(r[custIdx])||0),0);
-  document.getElementById("kpi-customers").textContent=fmt(uniqueCust);
+async function showRoute() {
+  const page = currentPage();
+  const sourceId = Number(location.hash.split("/")[1]);
+  currentSourceId = sourcesList.some(s => s.id === sourceId) ? sourceId : null;
+  visit++;
+  close3d();
+  setMenu(false);
+  renderSourceDropdown();
+  document.querySelectorAll("[data-number]").forEach(el => { el.textContent = full(el.dataset.number); });
 
-  if(revenueChart){revenueChart.data.labels=labels;revenueChart.data.datasets[0].data=revenue;revenueChart.update("none");return;}
-  revenueChart=new Chart(document.getElementById("chart-revenue"),{
-    type:"line",data:{labels,datasets:[{label:"Revenue (R$)",data:revenue,borderColor:C.cyan,backgroundColor:hexA(C.cyan,.08),borderWidth:1.5,fill:true,tension:.3,pointRadius:0}]},
-    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{grid:{color:C.grid},ticks:{maxTicksLimit:8,font:{size:8}}},y:{grid:{color:C.grid},ticks:{callback:v=>fmt(v)}}}}
+  const group = byId(`page-${page}`).dataset.group;
+  document.querySelectorAll(".page").forEach(el => { el.hidden = el.id !== `page-${page}`; });
+  byId("tables-head").hidden = group !== "tables";
+  document.querySelectorAll("a[data-page]").forEach(link => {
+    link.href = routeHash(link.dataset.page, currentSourceId);
+    const current = link.dataset.page === page || (group && link.dataset.group === group);
+    if (current) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   });
-}
 
-async function loadProductsChart(){
-  const d=await api("/api/explore/gold_product_performance?limit=50");
-  if(d.error) throw new Error(d.error);
-  const catIdx=d.columns.indexOf("category"), revIdx=d.columns.indexOf("revenue");
-  const catMap={};
-  d.rows.forEach(r=>{ const cat=r[catIdx]; catMap[cat]=(catMap[cat]||0)+parseFloat(r[revIdx]||0); });
-  const cats=Object.keys(catMap).sort((a,b)=>catMap[b]-catMap[a]);
-  const vals=cats.map(c=>catMap[c]);
-  const colors=[C.cyan,C.blue,C.purple,C.amber,C.green,C.red,C.gold,C.silver];
-  if(productsChart){productsChart.data.labels=cats;productsChart.data.datasets[0].data=vals;productsChart.update("none");return;}
-  productsChart=new Chart(document.getElementById("chart-products"),{
-    type:"bar",data:{labels:cats,datasets:[{data:vals,backgroundColor:cats.map((_,i)=>hexA(colors[i%colors.length],.7)),borderColor:cats.map((_,i)=>colors[i%colors.length]),borderWidth:1}]},
-    options:{responsive:true,maintainAspectRatio:false,indexAxis:"y",plugins:{legend:{display:false}},scales:{x:{grid:{color:C.grid},ticks:{callback:v=>fmt(v)}},y:{grid:{display:false}}}}
-  });
-}
-
-async function loadSegmentsChart(){
-  const d=await api("/api/explore/gold_customer_segments?limit=50");
-  if(d.error) throw new Error(d.error);
-  const tierIdx=d.columns.indexOf("tier"), countIdx=d.columns.indexOf("customer_count");
-  const tierMap={};
-  d.rows.forEach(r=>{ const t=r[tierIdx]; tierMap[t]=(tierMap[t]||0)+parseInt(r[countIdx]||0); });
-  const tiers=Object.keys(tierMap), vals=tiers.map(t=>tierMap[t]);
-  const colors={standard:C.blue,premium:C.amber,vip:C.purple,enterprise:C.cyan};
-  if(segmentsChart){segmentsChart.data.labels=tiers;segmentsChart.data.datasets[0].data=vals;segmentsChart.update("none");return;}
-  segmentsChart=new Chart(document.getElementById("chart-segments"),{
-    type:"doughnut",data:{labels:tiers,datasets:[{data:vals,backgroundColor:tiers.map(t=>hexA(colors[t]||C.cyan,.7)),borderColor:tiers.map(t=>colors[t]||C.cyan),borderWidth:1}]},
-    options:{responsive:true,maintainAspectRatio:false,cutout:"60%",plugins:{legend:{position:"right"}}}
-  });
-}
-
-async function loadPaymentsChart(){
-  const d=await api("/api/explore/gold_payment_analysis?limit=50");
-  if(d.error) throw new Error(d.error);
-  const methIdx=d.columns.indexOf("method"), amtIdx=d.columns.indexOf("total_amount"), statIdx=d.columns.indexOf("status");
-  const methMap={};
-  d.rows.forEach(r=>{ if(r[statIdx]==="approved"){ const m=r[methIdx]; methMap[m]=(methMap[m]||0)+parseFloat(r[amtIdx]||0); }});
-  const meths=Object.keys(methMap).sort((a,b)=>methMap[b]-methMap[a]), vals=meths.map(m=>methMap[m]);
-  const colors=[C.cyan,C.green,C.amber,C.blue,C.purple];
-  if(paymentsChart){paymentsChart.data.labels=meths;paymentsChart.data.datasets[0].data=vals;paymentsChart.update("none");return;}
-  paymentsChart=new Chart(document.getElementById("chart-payments"),{
-    type:"bar",data:{labels:meths,datasets:[{data:vals,backgroundColor:meths.map((_,i)=>hexA(colors[i%colors.length],.7)),borderColor:meths.map((_,i)=>colors[i%colors.length]),borderWidth:1}]},
-    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{grid:{color:C.grid}},y:{grid:{color:C.grid},ticks:{callback:v=>fmt(v)}}}}
-  });
-}
-
-// ── LAYER PAGES (Bronze / Silver / Gold) ──────────────────────
-async function loadLayerPage(layer){
-  const data=await api("/api/layers");
-  const tables=data[layer]||[];
-  const container=document.getElementById(layer+"-tables");
-  if(!tables.length){ container.innerHTML='<div class="empty-state" style="min-height:30vh"><div class="empty-state__icon">📭</div><h2 class="empty-state__title">No '+layer+' tables yet</h2><p class="empty-state__text">Upload a CSV or load the demo dataset to populate this layer.</p></div>'; return; }
-  container.innerHTML=tables.map(t=>`
-    <div class="layer-table-card" onclick="openTableDetail('${t.name}')">
-      <div class="layer-table-card__left">
-        <span class="layer-dot layer-dot--${layer}"></span>
-        <div>
-          <div class="layer-table-card__name">${t.display_name}</div>
-          <div class="layer-table-card__meta">${fmt(t.rows)} rows · ${t.columns} cols · Quality: ${t.quality_score||"—"}/100</div>
-        </div>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px">
-        <a class="btn btn--secondary btn--export" href="/api/export/${t.name}" onclick="event.stopPropagation()" title="Export CSV">⬇ CSV</a>
-        <span class="layer-table-card__arrow">→</span>
-      </div>
-    </div>`).join("");
-
-  // Show transforms for silver
-  if(layer==="silver"){
-    const runs=await api("/api/runs");
-    const silverRuns=runs.filter(r=>r.layer_to==="silver"&&r.transforms);
-    const card=document.getElementById("silver-transforms-card");
-    if(silverRuns.length){
-      card.style.display="block";
-      document.getElementById("silver-transforms").innerHTML=silverRuns.map(r=>`
-        <div class="transform-item"><strong>${r.pipeline}</strong><ul>${(r.transforms||[]).map(t=>"<li>"+t+"</li>").join("")}</ul></div>`).join("");
-    }else{ card.style.display="none"; }
+  try {
+    await Promise.all([PAGES[page](), page === "alerts" || page === "dashboard" ? null : loadAlerts()]);
+  } catch (e) {
+    console.error(e);
+    showToast(t("error.server"), "error");
   }
 }
+window.addEventListener("hashchange", () => { window.scrollTo(0, 0); showRoute(); });
 
-async function viewLayerTable(layer,tableName){
-  const data=await api(`/api/explore/${tableName}?limit=200`);
-  if(data.error){showToast("Error: "+data.error,"error");return;}
-  const card=document.getElementById(layer+"-data-card");
-  card.style.display="block";
-  document.getElementById(layer+"-data-title").textContent=tableName.toUpperCase()+" ("+data.total+" rows shown)";
-  document.getElementById(layer+"-thead").innerHTML="<tr>"+data.columns.map(c=>"<th>"+c+"</th>").join("")+"</tr>";
-  document.getElementById(layer+"-tbody").innerHTML=data.rows.map(r=>"<tr>"+r.map(v=>`<td>${v!=null&&v!==""?v:'<span style="color:#ef4444">null</span>'}</td>`).join("")+"</tr>").join("");
-  card.scrollIntoView({behavior:"smooth"});
+// ── Overview ──────────────────────────────────────────────────
+async function loadDashboard() {
+  const started = visit;
+  const ov = await scopedApi("/api/overview");
+  if (started !== visit) return;
+  byId("dashboard-loading").hidden = true;
+  byId("empty-state").hidden = ov.has_data;
+  byId("dashboard-content").hidden = !ov.has_data;
+  if (!ov.has_data) return renderWelcomeScene();
+
+  renderVerdict(ov);
+  renderFindings(ov);
+  await Promise.all([
+    renderOverviewScene(ov),
+    loadSales(new Set(ov.tables), started),
+    loadAlerts().then(alerts => {
+      if (started === visit) byId("dashboard-alerts").innerHTML = alerts.length ? alertTable(alerts.slice(0, 4)) : allClear("alerts.none");
+    }),
+  ]);
 }
 
-// ── PIPELINE RUNS (SaaS-grade) ────────────────────────────────
-async function loadRuns(){
-  const runs=await api("/api/runs");
-  const maxRows=Math.max(...runs.map(r=>r.rows_in||0),1);
-  const tbody=document.getElementById("runs-tbody");
-  tbody.innerHTML=runs.map((r,i)=>{
-    const pct=Math.round(((r.rows_in||0)/maxRows)*100);
-    const dropPct=r.rows_in>0?((r.rows_dropped||0)/r.rows_in*100).toFixed(1):0;
-    const statusClass=r.status==="success"?"success":r.status==="warning"?"warning":"failed";
-    const layerTag=r.layer_to?`<span style="display:inline-block;padding:2px 8px;border-radius:6px;font-size:.7rem;font-weight:600;letter-spacing:1px;background:${r.layer_to==='bronze'?'rgba(255,81,47,.15)':r.layer_to==='silver'?'rgba(166,178,209,.15)':'rgba(255,154,0,.15)'};color:${r.layer_to==='bronze'?C.bronze:r.layer_to==='silver'?C.silver:C.gold}">${r.layer_to.toUpperCase()}</span>`:'—';
-    const methodTag=r.layer_from&&r.layer_to?getMethodLabel(r.layer_from,r.layer_to):'—';
-    const transforms=r.transforms&&r.transforms.length?r.transforms.map(t=>`<span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:.65rem;background:rgba(184,41,234,.1);color:var(--purple);margin:2px 2px 0 0">${escapeHtml(t)}</span>`).join(''):'<span style="color:var(--text-muted);font-size:.75rem">—</span>';
-    const rowBar=`<div style="display:flex;align-items:center;gap:8px"><div style="flex:1;height:6px;background:rgba(25,23,44,.8);border-radius:3px;min-width:60px;overflow:hidden"><div style="height:100%;width:${pct}%;background:${C.cyan};border-radius:3px;box-shadow:0 0 6px rgba(0,242,255,.3)"></div></div><span style="font-size:.8rem;font-weight:600;min-width:45px;text-align:right">${fmt(r.rows_in)}</span></div>`;
-    const rowOutBar=`<div style="display:flex;align-items:center;gap:8px"><div style="flex:1;height:6px;background:rgba(25,23,44,.8);border-radius:3px;min-width:60px;overflow:hidden"><div style="height:100%;width:${r.rows_in>0?Math.round((r.rows_out||0)/(r.rows_in)*100):0}%;background:${C.green};border-radius:3px;box-shadow:0 0 6px rgba(16,185,129,.3)"></div></div><span style="font-size:.8rem;font-weight:600;min-width:45px;text-align:right">${fmt(r.rows_out)}</span></div>`;
-    const dropStyle=dropPct>5?`color:${C.red};font-weight:700`:dropPct>0?`color:${C.amber}`:`color:var(--text-muted)`;
-    return`
-    <tr style="animation:fadeIn .3s ease ${i*0.03}s both">
-      <td>
-        <div style="font-weight:600;color:${C.cyan};font-size:.85rem;margin-bottom:4px">${escapeHtml(r.pipeline)}</div>
-        <div style="display:flex;flex-wrap:wrap;gap:2px;margin-top:4px">${transforms}</div>
-      </td>
-      <td>${layerTag}<span style="margin:0 6px;color:var(--text-muted)">→</span>${methodTag}</td>
-      <td style="font-size:.8rem;white-space:nowrap">${r.started_at||"—"}</td>
-      <td style="font-size:.85rem;font-weight:500">${r.duration_sec?r.duration_sec.toFixed(3)+"s":"—"}</td>
-      <td>${rowBar}</td>
-      <td>${rowOutBar}</td>
-      <td style="${dropStyle};font-size:.85rem">${r.rows_dropped||0}${dropPct>0?' ('+dropPct+'%)':''}</td>
-      <td><span class="status-pill status-pill--${statusClass}">${r.status.toUpperCase()}</span></td>
-    </tr>`;
-  }).join("");
+function renderVerdict(ov) {
+  const received = ov.layer_counts.bronze.rows, ready = ov.layer_counts.silver.rows - ov.suspicious;
+  const pct = received ? Math.floor((ready / received) * 1000) / 10 : 100; // never rounds up to 100
+  const ago = ov.loaded_at ? timeAgo(ov.loaded_at) : "";
+  byId("verdict-title").textContent = ov.needs_reprocess ? t("verdict.old") : pct === 100 ? t("verdict.all") : t("verdict.pct", { n: full(pct, 1) });
+  byId("verdict-note").textContent = ov.needs_reprocess ? t("verdict.oldNote") : ago && t(ov.freshness_score < 50 ? "verdict.stale" : "verdict.age", { ago });
+  byId("btn-rerun").classList.toggle("button--primary", ov.needs_reprocess);
+
+  byId("score").hidden = ov.quality_score == null || ov.needs_reprocess;
+  byId("kpi-quality").textContent = score(ov.quality_score);
+  byId("kpi-quality-note").innerHTML = scoreState(ov.quality_score);
+
+  const unknown = t("none");
+  byId("kpi-rows").textContent = full(received);
+  byId("kpi-duplicates").textContent = full(ov.duplicates);
+  byId("kpi-suspicious").textContent = ov.needs_reprocess ? unknown : full(ov.suspicious);
+  byId("kpi-ready").textContent = ov.needs_reprocess ? unknown : full(ready);
 }
 
-/** Get a human-readable method label for a pipeline transition */
-function getMethodLabel(from,to){
-  const methods={
-    'ingest→bronze':'Ingestão',
-    'bronze→silver':'Limpeza & Validação',
-    'silver→gold':'Agregação & Modelagem',
-    '—→bronze':'Ingestão Raw',
-  };
-  const key=`${from||'—'}→${to}`;
-  const label=methods[key]||`${from||'—'} → ${to}`;
-  const col=to==='bronze'?'rgba(255,81,47,.15)':to==='silver'?'rgba(166,178,209,.15)':'rgba(255,154,0,.15)';
-  const textCol=to==='bronze'?C.bronze:to==='silver'?C.silver:C.gold;
-  return`<span style="display:inline-block;padding:2px 8px;border-radius:6px;font-size:.7rem;font-weight:600;letter-spacing:.5px;background:${col};color:${textCol}">${label}</span>`;
+function renderFindings(ov) {
+  byId("found-section").hidden = ov.needs_reprocess;
+  byId("found-issues").innerHTML = ov.issues.length
+    ? table([
+      { title: t("found.problem"), cell: i => issueParts(i.issue).text },
+      { title: t("found.column"), cell: i => `<code>${escapeHtml(issueParts(i.issue).column)}</code>` },
+      { title: t("found.table"), cell: i => tableLink(i.table) },
+      { title: t("found.rows"), num: true, cell: i => full(i.rows) },
+    ], ov.issues) + `<p class="note">${t("found.note")}</p>`
+    : allClear("found.none");
+  byId("empty-columns").innerHTML = ov.empty_columns.length
+    ? `<p class="note">${t("emptyCols.note")}</p>` + bars(ov.empty_columns.map(c => ({
+      label: `<code>${escapeHtml(c.column)}</code> ${currentSourceId ? "" : `<span class="note">${escapeHtml(plainName(c.table))}</span>`}`,
+      value: c.pct, text: `${full(c.pct, 2)}%`,
+    })), 100)
+    : allClear("emptyCols.none");
 }
 
-// ── QUALITY PAGE ──────────────────────────────────────────────
-async function loadQualityPage(){
-  const d=await api("/api/quality");
-  const dims=["completeness","accuracy","consistency","freshness","uniqueness"];
-  document.getElementById("quality-dashboard").innerHTML=d.by_table.map(t=>{
-    const bars=dims.map(dm=>{const v=t[dm]||0;const col=qualityColor(v);return`<div class="quality-bar__row"><span class="quality-bar__label">${dm}</span><div class="quality-bar__track"><div class="quality-bar__fill" style="width:${v}%;background:${col}"></div></div><span class="quality-bar__value" style="color:${col}">${v.toFixed(1)}</span></div>`;}).join("");
-    const lc=t.layer==="bronze"?C.bronze:t.layer==="silver"?C.silver:C.gold;
-    return`<div class="quality-card"><div class="quality-card__title">${t.table}</div><div class="quality-card__layer" style="color:${lc}">${t.layer.toUpperCase()} · Overall: ${t.overall.toFixed(1)}/100</div><div class="quality-bar">${bars}</div></div>`;
-  }).join("");
+/** "negative unit_price" → {text: "Negative value", column: "unit_price"} */
+function issueParts(issue) {
+  const space = issue.indexOf(" ");
+  return { text: t(`issue.${issue.slice(0, space)}`), column: issue.slice(space + 1) };
+}
+function describeIssue(issue) {
+  const { text, column } = issueParts(issue);
+  return t("issue.in", { issue: text, col: column });
 }
 
-// ── UPLOAD / DEMO ─────────────────────────────────────────────
-async function handleUpload(){
-  const f=document.getElementById("file-input").files[0];if(!f)return;
-  showLoading("Uploading "+f.name+" and running pipeline...");
-  const form=new FormData();form.append("file",f);
-  try{const r=await(await fetch("/api/upload",{method:"POST",body:form})).json();hideLoading();
-    if(r.success){showToast("CSV processed: "+fmt(r.rows)+" rows through pipeline","success");await loadSources();navigate("dashboard");}
-    else showToast("Upload failed: "+r.error,"error");
-  }catch(e){hideLoading();showToast("Error: "+e.message,"error");}
+/** Every dataset added up as one path */
+/** No data yet: the same drawing shows what will happen to a file. It has no numbers to show. */
+function renderWelcomeScene() {
+  const step = { rows: 25, duplicates: 2, suspicious: 2 };
+  const nodes = ["source", "bronze", "silver", "gold"].map(layer => ({ id: layer, layer, ...step }));
+  return show3d(byId("welcome-stage"), { nodes, links: linkSteps(nodes) }, { overview: true, example: true, onSelect: () => {} });
 }
-async function loadDemo(){
-  showLoading("Generating ~22K records & running full pipeline...\nThis takes 15-30 seconds.");
-  try{const r=await(await fetch("/api/demo/load",{method:"POST"})).json();hideLoading();
-    if(r.success){showToast("Demo loaded! "+r.sources.length+" sources through Bronze → Silver → Gold","success");await loadSources();navigate("dashboard");}
-    else{showToast("Failed: "+r.error,"error");console.error(r.traceback);}
-  }catch(e){hideLoading();showToast("Error: "+e.message,"error");}
-}
-async function runSQL(){
-  const q=document.getElementById("sql-input").value.trim();if(!q)return;
-  const div=document.getElementById("sql-result");div.innerHTML='<span style="color:var(--text-muted)">Running...</span>';
-  try{const d=await api("/api/sql",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:q})});
-    if(d.error){div.innerHTML=`<span style="color:${C.red}">${d.error}</span>`;return;}
-    div.innerHTML=`<p style="font-size:.65rem;color:var(--text-muted);margin-bottom:6px">${d.row_count} rows</p><div class="table-wrap table-wrap--tall"><table class="data-table"><thead><tr>${d.columns.map(c=>"<th>"+c+"</th>").join("")}</tr></thead><tbody>${d.rows.slice(0,100).map(r=>"<tr>"+r.map(v=>"<td>"+v+"</td>").join("")+"</tr>").join("")}</tbody></table></div>`;
-  }catch(e){div.innerHTML=`<span style="color:${C.red}">Error: ${e.message}</span>`;}
+function linkSteps(nodes) { return nodes.slice(1).map((node, i) => ({ source: nodes[i].id, target: node.id })); }
+
+function renderOverviewScene(ov) {
+  const { bronze, silver, gold } = ov.layer_counts;
+  const nodes = [
+    { id: "source", layer: "source", rows: bronze.rows, duplicates: ov.duplicates, suspicious: ov.suspicious },
+    { id: "bronze", layer: "bronze", rows: bronze.rows, duplicates: ov.duplicates, suspicious: ov.suspicious },
+    { id: "silver", layer: "silver", rows: silver.rows, duplicates: ov.duplicates, suspicious: ov.suspicious },
+    ...(gold.tables ? [{ id: "gold", layer: "gold", rows: gold.rows }] : []),
+  ];
+  return show3d(byId("overview-stage"), { nodes, links: linkSteps(nodes) }, { overview: true, onSelect: node => node && navigate(node.layer === "source" ? "lineage" : node.layer) });
 }
 
-// Drag & drop
-const dz=document.getElementById("upload-zone");
-if(dz){dz.addEventListener("dragover",e=>{e.preventDefault();dz.style.borderColor=C.cyan;});dz.addEventListener("dragleave",()=>{dz.style.borderColor="";});dz.addEventListener("drop",e=>{e.preventDefault();dz.style.borderColor="";const f=e.dataTransfer.files[0];if(f&&f.name.endsWith(".csv")){const dt=new DataTransfer();dt.items.add(f);document.getElementById("file-input").files=dt.files;handleUpload();}});}
-
-// Boot
-updateClock();setInterval(updateClock,1000);
-loadSources().then(()=>navigate("dashboard"));
-setInterval(()=>{if(document.querySelector("#page-dashboard.active"))loadDashboard();},15000);
-
-// ── DASHBOARD ALERTS FEED ─────────────────────────────────────
-async function loadDashboardAlerts(){
-  const alerts=await api("/api/alerts");
-  const container=document.getElementById("dashboard-alerts");
-  const badge=document.getElementById("alert-count-badge");
-  const navBadge=document.getElementById("badge-alerts");
-  if(badge) badge.textContent=alerts.length;
-  if(navBadge) navBadge.textContent=alerts.length;
-  if(!container)return;
-  if(!alerts.length){container.innerHTML='<p style="font-size:.7rem;color:var(--text-muted);padding:8px">No active alerts</p>';return;}
-  container.innerHTML=alerts.slice(0,8).map(a=>`
-    <div class="alert-item alert-item--${a.severity}">
-      <span class="alert-item__badge alert-item__badge--${a.severity}">${a.severity}</span>
-      <div class="alert-item__content">
-        <div class="alert-item__msg">${escapeHtml(a.message)}</div>
-        <div class="alert-item__time">${a.table_name||""} · ${a.time?timeAgo(a.time):""}</div>
-      </div>
-    </div>`).join("");
+// ── Sales (Gold tables of the e-commerce dataset) ─────────────
+async function loadSales(tables, started) {
+  const parts = [
+    ["gold_sales_summary", "sales-kpis", renderSalesKpis],
+    ["gold_daily_revenue", "card-revenue", renderRevenue],
+    ["gold_product_performance", "card-products", renderProducts],
+    ["gold_customer_segments", "card-segments", renderSegments],
+    ["gold_payment_analysis", "card-payments", renderPayments],
+  ];
+  const loaded = await Promise.all(parts.map(([name]) => (tables.has(name) ? goldRows(name) : null)));
+  if (started !== visit) return;
+  byId("sales-section").hidden = !loaded.some(Boolean);
+  parts.forEach(([, id, render], i) => {
+    byId(id).hidden = !loaded[i];
+    if (loaded[i]) render(loaded[i]);
+  });
 }
 
-// ── ALERTS PAGE ───────────────────────────────────────────────
-async function loadAlertsPage(){
-  const [alerts,summary]=await Promise.all([api("/api/alerts"),api("/api/alerts/summary")]);
-  const sumDiv=document.getElementById("alerts-summary");
-  const listDiv=document.getElementById("alerts-full-list");
-  const navBadge=document.getElementById("badge-alerts");
-  if(navBadge) navBadge.textContent=alerts.length;
-  if(sumDiv){
-    const pills=Object.entries(summary).map(([sev,count])=>{
-      const col=sev==="error"?"var(--red)":sev==="warning"?"var(--amber)":"var(--blue)";
-      return`<span class="alerts-summary__pill" style="background:${col}20;color:${col}">${sev}: ${count}</span>`;
-    }).join("");
-    sumDiv.innerHTML=pills||'<span style="font-size:.7rem;color:var(--text-muted)">No active alerts</span>';
-  }
-  if(!listDiv)return;
-  if(!alerts.length){listDiv.innerHTML='<p style="font-size:.75rem;color:var(--text-muted);padding:20px;text-align:center">All clear! No active alerts.</p>';return;}
-  listDiv.innerHTML=alerts.map(a=>`
-    <div class="alert-item alert-item--${a.severity}" id="alert-${a.id}">
-      <span class="alert-item__badge alert-item__badge--${a.severity}">${a.severity}</span>
-      <div class="alert-item__content">
-        <div class="alert-item__msg">${escapeHtml(a.message)}</div>
-        <div class="alert-item__time">${a.category} · ${a.table_name||""} · ${a.time?timeAgo(a.time):""}</div>
-      </div>
-      <button class="alert-item__resolve" onclick="resolveAlert(${a.id})">✓ Resolve</button>
-    </div>`).join("");
+/** Rows of a Gold table as objects, or null when it cannot be read */
+async function goldRows(name) {
+  const d = await api(`/api/explore/${name}?limit=90`);
+  return d.error || !d.rows.length ? null : d.rows.map(r => Object.fromEntries(d.columns.map((c, i) => [c, r[i]])));
 }
 
-async function resolveAlert(id){
-  await api(`/api/alerts/${id}/resolve`,{method:"POST"});
-  const el=document.getElementById("alert-"+id);
-  if(el){el.style.opacity="0";setTimeout(()=>el.remove(),300);}
-  showToast("Alert resolved","success");
+function sumBy(rows, key, value) {
+  const totals = {};
+  rows.forEach(r => { totals[r[key]] = (totals[r[key]] || 0) + Number(r[value] || 0); });
+  return Object.entries(totals).sort((a, b) => b[1] - a[1]);
 }
 
-// ── LINEAGE PAGE (Interactive Drag & Drop) ────────────────────
-let lineageNodes=[], lineageLinks=[], lineageDrag=null;
+function renderSalesKpis([s]) {
+  byId("kpi-revenue").textContent = money(s.revenue, 0);
+  byId("kpi-aov").textContent = money(s.avg_order_value);
+  byId("kpi-orders").textContent = full(s.total_orders);
+  byId("kpi-customers").textContent = full(s.unique_customers);
+}
 
-async function loadLineagePage(){
-  const data=await api("/api/lineage");
-  const canvas=document.getElementById("lineage-canvas");
-  if(!canvas||!data.nodes||!data.nodes.length){
-    document.getElementById("lineage-graph").innerHTML='<p style="font-size:.75rem;color:var(--text-muted);padding:40px;text-align:center">Sem dados de linhagem. Carregue o demo ou faça upload de um CSV.</p>';
+function renderRevenue(rows) {
+  const days = rows.slice().reverse();
+  const labels = days.map(r => r.date), values = days.map(r => Number(r.revenue));
+  if (revenueChart) {
+    revenueChart.data.labels = labels;
+    revenueChart.data.datasets[0].data = values;
+    revenueChart.update("none");
     return;
   }
-  const container=document.getElementById("lineage-graph");
-  const W=container.clientWidth, H=Math.max(500,data.nodes.length*50);
-  canvas.width=W;canvas.height=H;
-  container.style.minHeight=H+"px";
-
-  // Position nodes by layer
-  const layerX={source:80,bronze:W*0.28,silver:W*0.52,gold:W*0.78};
-  const layerColors={source:"#00f2ff",bronze:"#ff512f",silver:"#a6b2d1",gold:"#ff9a00"};
-  const layerCounts={source:0,bronze:0,silver:0,gold:0};
-  data.nodes.forEach(n=>{ const l=n.layer||"source"; layerCounts[l]=(layerCounts[l]||0)+1; });
-  const layerIdx={source:0,bronze:0,silver:0,gold:0};
-  lineageNodes=data.nodes.map(n=>{
-    const l=n.layer||"source";
-    const total=layerCounts[l]||1;
-    const idx=layerIdx[l]++;
-    const spacing=H/(total+1);
-    return{id:n.id,x:layerX[l]||80,y:spacing*(idx+1),layer:l,w:110,h:36,color:layerColors[l]||"#00f2ff"};
-  });
-  lineageLinks=data.links;
-  renderLineage();
-  setupLineageDrag(canvas);
-}
-
-function renderLineage(){
-  const canvas=document.getElementById("lineage-canvas");
-  if(!canvas)return;
-  const ctx=canvas.getContext("2d");
-  const W=canvas.width,H=canvas.height;
-  ctx.clearRect(0,0,W,H);
-
-  // Draw edges with smooth bezier curves
-  lineageLinks.forEach(link=>{
-    const sn=lineageNodes.find(n=>n.id===link.source);
-    const tn=lineageNodes.find(n=>n.id===link.target);
-    if(!sn||!tn)return;
-    const sx=sn.x+sn.w/2, sy=sn.y;
-    const tx=tn.x-tn.w/2, ty=tn.y;
-    // Gradient line
-    const grad=ctx.createLinearGradient(sx,sy,tx,ty);
-    grad.addColorStop(0,sn.color+"80");
-    grad.addColorStop(1,tn.color+"80");
-    ctx.strokeStyle=grad;
-    ctx.lineWidth=2;
-    ctx.beginPath();ctx.moveTo(sx,sy);
-    const mx=(sx+tx)/2;
-    ctx.bezierCurveTo(mx,sy,mx,ty,tx,ty);
-    ctx.stroke();
-    // Animated arrowhead
-    const angle=Math.atan2(ty-sy,tx-mx);
-    ctx.fillStyle=tn.color;
-    ctx.beginPath();ctx.moveTo(tx,ty);
-    ctx.lineTo(tx-10*Math.cos(angle-0.35),ty-10*Math.sin(angle-0.35));
-    ctx.lineTo(tx-10*Math.cos(angle+0.35),ty-10*Math.sin(angle+0.35));
-    ctx.fill();
-    // Edge label
-    if(link.transformation){
-      ctx.fillStyle="rgba(184,41,234,0.6)";
-      ctx.font="9px Inter,sans-serif";
-      ctx.textAlign="center";
-      ctx.fillText(link.transformation,(sx+tx)/2,(sy+ty)/2-6);
-    }
-  });
-
-  // Draw nodes with glass effect
-  lineageNodes.forEach(n=>{
-    const rx=n.x-n.w/2, ry=n.y-n.h/2;
-    // Shadow
-    ctx.shadowColor=n.color+"40";
-    ctx.shadowBlur=12;
-    // Glass background
-    ctx.fillStyle="rgba(12,11,24,0.9)";
-    ctx.strokeStyle=n.color;
-    ctx.lineWidth=1.5;
-    ctx.beginPath();ctx.roundRect(rx,ry,n.w,n.h,8);ctx.fill();ctx.stroke();
-    ctx.shadowBlur=0;
-    // Top glass edge
-    ctx.strokeStyle="rgba(255,255,255,0.06)";
-    ctx.lineWidth=1;
-    ctx.beginPath();ctx.moveTo(rx+8,ry);ctx.lineTo(rx+n.w-8,ry);ctx.stroke();
-    // Layer label
-    ctx.fillStyle=n.color;
-    ctx.font="bold 10px Inter,sans-serif";
-    ctx.textAlign="center";
-    ctx.textBaseline="top";
-    ctx.fillText(n.layer.toUpperCase(),n.x,ry+5);
-    // Table name
-    ctx.fillStyle="#e2e8f0";
-    ctx.font="9px 'JetBrains Mono',monospace";
-    const label=n.id.replace(/^(bronze_|silver_|gold_|source:)/,"");
-    ctx.fillText(label.length>14?label.substring(0,14)+"…":label,n.x,ry+19);
+  const accent = cssColor("--color-accent"), rule = cssColor("--color-rule");
+  const day = value => new Date(`${value}T00:00`).toLocaleDateString(locale(), { day: "numeric", month: "short" });
+  Chart.defaults.font = { family: getComputedStyle(document.body).fontFamily, size: 13 };
+  Chart.defaults.color = cssColor("--color-muted");
+  revenueChart = new Chart(byId("chart-revenue"), {
+    type: "line",
+    data: { labels, datasets: [{ data: values, borderColor: accent, borderWidth: 2, pointRadius: 0, pointHoverRadius: 5, pointHoverBackgroundColor: accent }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: { displayColors: false, backgroundColor: cssColor("--color-graphite"), padding: 12, callbacks: { title: ([item]) => day(item.label), label: item => money(item.raw) } },
+      },
+      scales: {
+        x: { grid: { display: false }, border: { color: rule }, ticks: { maxTicksLimit: 6, maxRotation: 0, callback(value) { return day(this.getLabelForValue(value)); } } },
+        y: { beginAtZero: true, grid: { color: rule }, border: { display: false }, ticks: { maxTicksLimit: 5, callback: compact } },
+      },
+    },
   });
 }
 
-function setupLineageDrag(canvas){
-  // Remove old listeners by replacing canvas
-  const newCanvas=canvas.cloneNode(true);
-  canvas.parentNode.replaceChild(newCanvas,canvas);
-  const ctx=newCanvas.getContext("2d");
+function renderBars(id, totals, format) {
+  byId(id).innerHTML = bars(totals.map(([label, value]) => ({ label: escapeHtml(label), value, text: format(value) })));
+}
+function renderProducts(rows) { renderBars("chart-products", sumBy(rows, "category", "revenue"), v => money(v, 0)); }
+function renderSegments(rows) { renderBars("chart-segments", sumBy(rows, "segmento", "customer_count"), full); }
+function renderPayments(rows) { renderBars("chart-payments", sumBy(rows.filter(r => r.status === "approved"), "method", "total_amount"), v => money(v, 0)); }
 
-  newCanvas.addEventListener("mousedown",e=>{
-    const rect=newCanvas.getBoundingClientRect();
-    const mx=e.clientX-rect.left, my=e.clientY-rect.top;
-    // Find which node was clicked (check in reverse for top-most)
-    for(let i=lineageNodes.length-1;i>=0;i--){
-      const n=lineageNodes[i];
-      if(mx>=n.x-n.w/2 && mx<=n.x+n.w/2 && my>=n.y-n.h/2 && my<=n.y+n.h/2){
-        lineageDrag={node:n,offsetX:mx-n.x,offsetY:my-n.y};
-        newCanvas.style.cursor="grabbing";
-        return;
-      }
-    }
+// ── Tables by layer ───────────────────────────────────────────
+async function loadLayerPage(layer) {
+  const started = visit;
+  const [layers, runs] = await Promise.all([scopedApi("/api/layers"), layer === "silver" ? scopedApi("/api/runs") : []]);
+  if (started !== visit) return;
+  const tables = layers[layer] || [];
+  byId(`${layer}-tables`).innerHTML = tables.length
+    ? table([
+      { title: t("col.name"), cell: row => tableLink(row.name, row.display_name) },
+      { title: t("col.rows"), num: true, cell: row => full(row.rows) },
+      { title: t("col.columns"), num: true, cell: row => full(row.columns) },
+      { title: t("col.score"), num: true, cell: row => (row.quality_score ? score(row.quality_score) : t("none")) },
+      { title: "CSV", num: true, cell: row => `<a class="icon-button" href="/api/export/${encodeURIComponent(row.name)}" aria-label="${t("col.download")}: ${escapeHtml(row.display_name)}" title="${t("col.download")}">${icon("download")}</a>` },
+    ], tables)
+    : emptyNote(layer === "gold" && (layers.silver || []).length ? "layer.emptyGold" : "layer.empty");
+  if (layer !== "silver") return;
+
+  // Runs come newest first: keep the last cleaning of each table
+  const latest = new Map();
+  runs.filter(r => r.layer_to === "silver" && r.status === "success").forEach(r => { if (!latest.has(r.target)) latest.set(r.target, r.transforms || []); });
+  const cleaned = [...latest].filter(([, transforms]) => transforms.length);
+  byId("silver-transforms-card").hidden = !cleaned.length;
+  byId("silver-transforms").innerHTML = cleaned.map(([target, transforms]) =>
+    `<div><dt>${escapeHtml(plainName(target))}</dt>${transforms.map(line => `<dd>${escapeHtml(describeTransform(line))}</dd>`).join("")}</div>`).join("");
+}
+
+/** The engine logs its steps in English; unknown ones are shown as they are */
+function describeTransform(line) {
+  const rules = [
+    [/^detected numbers\/dates in (.+)$/, m => t("tr.detected", { cols: m[1] })],
+    [/^removed (\d+) duplicate rows$/, m => t("tr.removed", { n: full(m[1]) })],
+    [/^lowercased (.+)$/, m => t("tr.lowercased", { cols: m[1] })],
+    [/^flagged (\d+) suspicious rows/, m => t("tr.flagged", { n: full(m[1]) })],
+  ];
+  for (const [pattern, say] of rules) {
+    const match = line.match(pattern);
+    if (match) return say(match);
+  }
+  return line;
+}
+
+// ── History ───────────────────────────────────────────────────
+async function loadRuns() {
+  const started = visit;
+  const runs = await scopedApi("/api/runs");
+  if (started !== visit) return;
+  const status = { success: ["good", "check"], failed: ["bad", "alert"], running: ["fair", "refresh"] };
+  byId("runs-table").innerHTML = runs.length ? table([
+    { title: t("runs.step"), cell: r => `<strong>${t(`runs.${r.layer_to}`)}</strong> ${nameHtml(plainName(r.target))}` },
+    { title: t("runs.when"), cell: r => `<span class="nowrap">${dateTime(r.started_at)}</span>` },
+    { title: t("runs.duration"), num: true, cell: r => (r.duration_sec == null ? "" : `${r.duration_sec < 0.1 ? "&lt; " : ""}${full(Math.max(0.1, r.duration_sec), 1)} s`) },
+    { title: t("runs.in"), num: true, cell: r => (r.layer_to === "gold" ? "" : full(r.rows_in)) },
+    { title: t("runs.out"), num: true, cell: r => full(r.rows_out) },
+    { title: t("runs.dropped"), num: true, cell: r => full(r.rows_dropped) },
+    { title: t("runs.status"), cell: r => {
+      const [level, name] = status[r.status] || status.failed;
+      return `<span class="state state--${level}">${icon(name)}${t(`runs.${status[r.status] ? r.status : "failed"}`)}</span>${r.error ? `<span class="note">${escapeHtml(r.error)}</span>` : ""}`;
+    } },
+  ], runs) : emptyNote("runs.empty");
+}
+
+// ── Quality ───────────────────────────────────────────────────
+function scoreCell(value) {
+  return value < LOW_SCORE ? `<strong class="low">${score(value)}</strong>` : score(value);
+}
+async function loadQualityPage() {
+  const started = visit;
+  const { by_table: tables } = await scopedApi("/api/quality");
+  if (started !== visit) return;
+  byId("quality-dashboard").innerHTML = ["silver", "bronze", "gold"].map(layer => {
+    const rows = tables.filter(row => row.layer === layer);
+    return rows.length ? `<section><h2>${t(`tables.${layer}`)}</h2>${table([
+      { title: t("col.name"), cell: row => tableLink(row.table) },
+      { title: t("q.overall"), num: true, cell: row => scoreCell(row.overall) },
+      ...DIMENSIONS.map(dim => ({ title: t(`q.${dim}`), num: true, cell: row => scoreCell(row[dim]) })),
+    ], rows)}</section>` : "";
+  }).join("") || emptyNote("quality.empty");
+}
+
+// ── Alerts ────────────────────────────────────────────────────
+/** Repeated alerts (same table, same message) count as one */
+async function loadAlerts() {
+  const started = visit;
+  const grouped = new Map();
+  for (const alert of await scopedApi("/api/alerts")) {
+    const same = grouped.get(alert.message);
+    if (same) same.ids.push(alert.id); else grouped.set(alert.message, { ...alert, ids: [alert.id] });
+  }
+  if (started === visit) byId("badge-alerts").textContent = grouped.size || "";
+  return [...grouped.values()];
+}
+
+function describeAlert({ category, details, message }) {
+  const d = details || {};
+  if (category === "volume" && "previous" in d) return t("al.volume", { a: full(d.previous), b: full(d.current) });
+  if (category === "pipeline_failure") return t("al.failed", { msg: d.error || message });
+  if (category === "schema_drift") {
+    const part = (key, cols) => (cols?.length ? ` ${t(key, { cols: cols.map(c => (typeof c === "string" ? c : c.column ?? c.name ?? "")).join(", ") })}` : "");
+    return t("al.schema") + part("al.added", d.added) + part("al.removed", d.removed) + part("al.retyped", d.type_changed);
+  }
+  if (category === "quality") {
+    if ("overall" in d) return t("al.score", { n: score(d.overall) });
+    const dim = DIMENSIONS.find(name => name in d);
+    if (dim) return t("al.dim", { dim: t(`q.${dim}`), n: full(d[dim], 1) });
+    const issues = Object.entries(d).filter(([key]) => /^(negative|extreme|invalid) /.test(key));
+    if (issues.length) return issues.map(([key, n]) => `${describeIssue(key)} (${full(n)})`).join(", ");
+  }
+  return message;
+}
+
+function alertTable(alerts, resolvable = false) {
+  return table([
+    { title: t("runs.status"), cell: a => `<span class="state state--${a.severity === "error" ? "bad" : "fair"}">${icon("alert")}${t(a.severity === "error" ? "sev.error" : "sev.warning")}</span>` },
+    { title: t("found.problem"), cell: a => escapeHtml(describeAlert(a)) },
+    { title: t("found.table"), cell: a => tableLink(a.table_name) },
+    { title: t("runs.when"), cell: a => `<span class="nowrap">${a.time ? timeAgo(a.time) : ""}</span>` },
+    ...(resolvable ? [{ title: t("alerts.resolve"), quiet: true, num: true, cell: a => `<button type="button" class="button button--small" onclick="resolveAlert(this, [${a.ids}])">${t("alerts.resolve")}</button>` }] : []),
+  ], alerts);
+}
+
+async function loadAlertsPage() {
+  const started = visit;
+  const alerts = await loadAlerts();
+  if (started === visit) byId("alerts-full-list").innerHTML = alerts.length ? alertTable(alerts, true) : allClear("alerts.none");
+}
+
+async function resolveAlert(button, ids) {
+  button.disabled = true;
+  try {
+    await Promise.all(ids.map(id => api(`/api/alerts/${id}/resolve`, { method: "POST" })));
+    await loadAlertsPage();
+  } catch (e) {
+    console.error(e);
+    button.disabled = false;
+    showToast(t("error.server"), "error");
+  }
+}
+
+// ── 3D path ───────────────────────────────────────────────────
+function close3d() {
+  view3d?.dispose();
+  view3d = null;
+  view3dKey = "";
+}
+
+/** Draws the scene, unless the same data is already on screen. The numbers stay readable in text if 3D fails. */
+const phoneScreen = window.matchMedia("(max-width: 40rem)"); // same width as in style.css
+phoneScreen.addEventListener("change", () => { if (view3dKey) showRoute(); });
+
+async function show3d(container, data, options) {
+  const key = JSON.stringify([container.id, data]);
+  if (key === view3dKey) return;
+  const started = visit;
+  close3d();
+  view3dKey = key;
+  container.replaceChildren();
+  try {
+    const { createLineageView } = await import("/static/js/lineage3d.js");
+    if (started !== visit || key !== view3dKey) return;
+    view3d = createLineageView(container, data, { t, format: full, color: cssColor, icon, phone: phoneScreen.matches, ...options });
+  } catch (e) {
+    if (started !== visit) return;
+    console.warn("3D path unavailable:", e);
+    if (options.example) container.parentElement.hidden = true;
+    else container.innerHTML = `<p class="stage__message">${t("lin.no3d")}</p>`;
+  }
+}
+
+async function loadLineagePage() {
+  const started = visit;
+  const data = await scopedApi("/api/lineage");
+  if (started !== visit) return;
+  const hasData = data.nodes.length > 0;
+  byId("lineage-legend").hidden = byId("lineage-info").hidden = !hasData;
+  byId("lineage-summary").innerHTML = hasData ? table([
+    { title: t("found.table"), cell: n => tableLink(n.id, n.name) },
+    { title: t("path.received"), num: true, cell: n => full(n.rows + n.duplicates) },
+    { title: t("lin.duplicate"), num: true, cell: n => full(n.duplicates) },
+    { title: t("lin.suspicious"), num: true, cell: n => full(n.suspicious) },
+    { title: t("path.ready"), num: true, cell: n => `<strong>${full(n.rows - n.suspicious)}</strong>` },
+  ], data.nodes.filter(n => n.layer === "silver")) : "";
+  if (!hasData) { byId("lineage-graph").innerHTML = `<p class="stage__message">${t("lineage.empty")}</p>`; return; }
+
+  // The file and its copy carry the same problems that the cleaning step finds later
+  const nodes = new Map(data.nodes.map(n => [n.id, n]));
+  for (const layer of ["silver", "bronze"]) {
+    data.links.filter(l => nodes.get(l.target).layer === layer).forEach(l => {
+      const { duplicates, suspicious } = nodes.get(l.target);
+      Object.assign(nodes.get(l.source), { duplicates, suspicious });
+    });
+  }
+  describeStep(null);
+  await show3d(byId("lineage-graph"), data, { onSelect: describeStep });
+}
+
+function describeStep(node) {
+  if (!node) { byId("lineage-info").textContent = t("lin.hint"); return; }
+  const about = `lin.about${node.layer[0].toUpperCase()}${node.layer.slice(1)}`;
+  const grade = node.quality == null ? "" : ` ${t("lin.quality", { n: score(node.quality) })}`;
+  byId("lineage-info").innerHTML = `<p><strong>${escapeHtml(node.name)}</strong> ${t(about, { n: full(node.rows), d: full(node.duplicates), s: full(node.suspicious) })}${grade}</p>
+    ${node.layer === "source" ? "" : tableLink(node.id, t("lin.open"))}`;
+}
+
+// ── Table detail ──────────────────────────────────────────────
+async function openTableDetail(name) {
+  let data;
+  try { data = await api(`/api/table/${encodeURIComponent(name)}/detail`); } catch (e) { console.error(e); showToast(t("error.server"), "error"); return; }
+  if (data.error) { showToast(t("error.generic", { msg: data.error }), "error"); return; }
+  byId("modal-title").textContent = data.display_name;
+  byId("modal-size").textContent = `${t(`lin.${data.layer}`)}, ${t("modal.size", { rows: full(data.rows), cols: full(data.columns) })}`;
+
+  const { columns = [], rows = [] } = data.sample || {};
+  const issuesAt = columns.indexOf("_issues");
+  const cell = (value, i) => {
+    if (i === issuesAt) return value ? `<strong class="low">${escapeHtml(value.split("; ").map(describeIssue).join(", "))}</strong>` : "";
+    return value == null || value === "" ? `<span class="blank">${t("modal.blank")}</span>` : escapeHtml(tidyDate(value));
+  };
+  byId("modal-data").innerHTML = rows.length ? rawTable(columns.map(c => (c === "_issues" ? t("modal.issue") : c)), rows.slice(0, 30), cell) : emptyNote("none");
+
+  const typeName = type => (Object.hasOwn(TEXT, `type.${type}`) ? t(`type.${type}`) : escapeHtml(type));
+  // For text columns the profile measures how long the values are
+  const range = p => {
+    if (p.min == null) return "";
+    const isNumber = p.type === "integer" || p.type === "float" || p.type === "string";
+    const [a, b] = [p.min, p.max].map(v => (isNumber && !isNaN(v) ? full(v, 2) : tidyDate(v)));
+    if (p.type !== "string") return escapeHtml(t("modal.rangeTo", { a, b }));
+    return escapeHtml(a === b ? t("modal.lengthOne", { a }) : t("modal.length", { a, b }));
+  };
+  byId("modal-columns").innerHTML = data.profiles?.length ? table([
+    { title: t("found.column"), cell: p => `<code>${escapeHtml(p.column)}</code>` },
+    { title: t("modal.type"), cell: p => typeName(p.type) },
+    { title: t("modal.nulls"), num: true, cell: p => `${full(p.nulls, 1)}%` },
+    { title: t("modal.uniques"), num: true, cell: p => `${full(p.uniques, 1)}%` },
+    { title: t("modal.range"), cell: range },
+  ], data.profiles) : emptyNote("none");
+
+  byId("modal-quality").innerHTML = data.quality
+    ? `<p class="dialog__score"><span class="score__number">${score(data.quality.overall)}</span> ${t("score.of")} ${scoreState(data.quality.overall)}</p>`
+      + bars(DIMENSIONS.map(dim => ({ label: t(`q.${dim}`), value: data.quality[dim], text: full(data.quality[dim], 1) })), 100)
+    : emptyNote("none");
+
+  switchModalTab("data");
+  byId("modal").showModal();
+}
+
+function switchModalTab(name) {
+  document.querySelectorAll("#modal [role=tab]").forEach(tab => {
+    tab.setAttribute("aria-selected", tab.dataset.tab === name);
+    tab.tabIndex = tab.dataset.tab === name ? 0 : -1;
+    byId(`modal-${tab.dataset.tab}`).hidden = tab.dataset.tab !== name;
   });
+}
+document.querySelector("#modal [role=tablist]").addEventListener("keydown", e => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  const tabs = [...e.currentTarget.children];
+  const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+  switchModalTab(next.dataset.tab);
+  next.focus();
+});
 
-  newCanvas.addEventListener("mousemove",e=>{
-    if(!lineageDrag){
-      // Hover cursor
-      const rect=newCanvas.getBoundingClientRect();
-      const mx=e.clientX-rect.left, my=e.clientY-rect.top;
-      let over=false;
-      for(const n of lineageNodes){
-        if(mx>=n.x-n.w/2 && mx<=n.x+n.w/2 && my>=n.y-n.h/2 && my<=n.y+n.h/2){over=true;break;}
-      }
-      newCanvas.style.cursor=over?"grab":"default";
-      return;
-    }
-    const rect=newCanvas.getBoundingClientRect();
-    const mx=e.clientX-rect.left, my=e.clientY-rect.top;
-    lineageDrag.node.x=mx-lineageDrag.offsetX;
-    lineageDrag.node.y=my-lineageDrag.offsetY;
-    renderLineage();
-  });
-
-  newCanvas.addEventListener("mouseup",()=>{
-    lineageDrag=null;
-    newCanvas.style.cursor="grab";
-  });
-
-  newCanvas.addEventListener("mouseleave",()=>{
-    lineageDrag=null;
-    newCanvas.style.cursor="default";
-  });
+// ── Actions ───────────────────────────────────────────────────
+async function handleUpload() {
+  const input = byId("file-input"), file = input.files[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append("file", file);
+  input.value = ""; // lets the same file be sent again
+  const result = await withBusy(t("busy.upload", { name: file.name }), () => api("/api/upload", { method: "POST", body: form }));
+  if (!result) return;
+  showToast(t("upload.done", { n: full(result.rows) }), "success");
+  await loadSources();
+  navigate("dashboard", result.source_ids.length === 1 ? result.source_ids[0] : null);
 }
 
-// ── TABLE DETAIL MODAL ────────────────────────────────────────
-async function openTableDetail(tableName){
-  const data=await api(`/api/table/${tableName}/detail`);
-  if(data.error){showToast("Error: "+data.error,"error");return;}
-  document.getElementById("modal-title").innerHTML=`<span class="layer-dot layer-dot--${data.layer}"></span> ${data.display_name} <span style="font-size:.6rem;color:var(--text-muted);font-weight:400">${data.layer.toUpperCase()} · ${fmt(data.rows)} rows · ${data.columns} cols</span>`;
-
-  // Schema tab
-  const schemaHtml=data.schema&&data.schema.length?'<div class="schema-grid">'+data.schema.map(s=>`<div class="schema-col"><div class="schema-col__name">${escapeHtml(s.name)}</div><div class="schema-col__type">${s.type||"unknown"}</div></div>`).join("")+"</div>":'<p style="color:var(--text-muted)">No schema data</p>';
-  document.getElementById("modal-schema").innerHTML=schemaHtml;
-
-  // Profile tab
-  const profHtml=data.profiles&&data.profiles.length?data.profiles.map(p=>`<div style="margin-bottom:10px"><div style="font-size:.72rem;font-weight:600;color:var(--text-primary)">${escapeHtml(p.column)} <span style="color:var(--text-muted);font-weight:400">${p.type}</span></div><div class="profile-bar"><span class="profile-bar__label">Nulls</span><div class="profile-bar__track"><div class="profile-bar__fill" style="width:${p.nulls||0}%;background:var(--red)"></div></div><span style="font-size:.6rem;color:var(--text-muted)">${(p.nulls||0).toFixed(1)}%</span></div><div class="profile-bar"><span class="profile-bar__label">Unique</span><div class="profile-bar__track"><div class="profile-bar__fill" style="width:${p.uniques||0}%"></div></div><span style="font-size:.6rem;color:var(--text-muted)">${(p.uniques||0).toFixed(1)}%</span></div>${p.mean!=null?`<div style="font-size:.6rem;color:var(--text-muted);margin-top:2px">min: ${p.min} · max: ${p.max} · mean: ${Number(p.mean).toFixed(2)}</div>`:""}</div>`).join(""):'<p style="color:var(--text-muted)">No profile data</p>';
-  document.getElementById("modal-profile").innerHTML=profHtml;
-
-  // Quality tab
-  if(data.quality){
-    const dims=["completeness","accuracy","consistency","freshness","uniqueness"];
-    document.getElementById("modal-quality").innerHTML=`<div style="font-size:1.5rem;font-weight:700;color:${qualityColor(data.quality.overall)};margin-bottom:12px">${data.quality.overall.toFixed(1)}/100</div>`+dims.map(d=>{const v=data.quality[d]||0;return`<div class="quality-bar__row"><span class="quality-bar__label">${d}</span><div class="quality-bar__track"><div class="quality-bar__fill" style="width:${v}%;background:${qualityColor(v)}"></div></div><span class="quality-bar__value" style="color:${qualityColor(v)}">${v.toFixed(1)}</span></div>`;}).join("");
-  }else{document.getElementById("modal-quality").innerHTML='<p style="color:var(--text-muted)">No quality data</p>';}
-
-  // Data tab
-  if(data.sample&&data.sample.rows.length){
-    document.getElementById("modal-data").innerHTML=`<div class="table-wrap table-wrap--tall"><table class="data-table"><thead><tr>${data.sample.columns.map(c=>"<th>"+escapeHtml(c)+"</th>").join("")}</tr></thead><tbody>${data.sample.rows.slice(0,30).map(r=>"<tr>"+r.map(v=>`<td>${v!=null&&v!==""?escapeHtml(String(v)):'<span style="color:var(--red)">null</span>'}</td>`).join("")+"</tr>").join("")}</tbody></table></div>`;
-  }else{document.getElementById("modal-data").innerHTML='<p style="color:var(--text-muted)">No data</p>';}
-
-  switchModalTab("schema");
-  document.getElementById("modal-backdrop").classList.add("active");
+async function loadDemo() {
+  if (!await withBusy(t("busy.demo"), () => api("/api/demo/load", { method: "POST" }))) return;
+  await loadSources();
+  navigate("dashboard", null);
 }
 
-function closeModal(){document.getElementById("modal-backdrop").classList.remove("active");}
-function switchModalTab(tab){
-  document.querySelectorAll(".modal__tab").forEach(t=>t.classList.toggle("active",t.dataset.tab===tab));
-  document.querySelectorAll(".modal__tab-content").forEach(t=>t.classList.toggle("active",t.id==="modal-"+tab));
-}
-document.addEventListener("keydown",e=>{if(e.key==="Escape")closeModal();});
-
-// ── RE-RUN PIPELINE ───────────────────────────────────────────
-async function rerunPipeline(){
-  if(!confirm("Re-run all pipelines (Bronze→Silver→Gold)?"))return;
-  showLoading("Re-running all pipelines...");
-  try{
-    const r=await api("/api/pipeline/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({})});
-    hideLoading();
-    if(r.success){showToast(`Pipeline complete: ${r.runs.length} runs`,"success");navigate("dashboard");}
-    else showToast("Error: "+(r.error||"Unknown"),"error");
-  }catch(e){hideLoading();showToast("Error: "+e.message,"error");}
+async function rerunPipeline() {
+  const result = await withBusy(t("busy.rerun"), () => api("/api/pipeline/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+  if (result) showToast(t("rerun.done"), "success");
+  navigate("dashboard");
 }
 
-// ── HTML ESCAPE (security best practice) ──────────────────────
-function escapeHtml(str){
-  if(str==null)return"";
-  const div=document.createElement("div");div.textContent=String(str);return div.innerHTML;
+async function runSQL() {
+  const query = byId("sql-input").value.trim(), output = byId("sql-result");
+  if (!query) { byId("sql-input").focus(); return; }
+  output.innerHTML = `<p class="note">${t("sql.running")}</p>`;
+  try {
+    const d = await api("/api/sql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query }) });
+    if (d.error) { output.innerHTML = `<p class="state state--bad">${icon("alert")}${escapeHtml(d.error)}</p>`; return; }
+    const shown = d.rows.slice(0, 100);
+    const cut = d.truncated || d.rows.length > shown.length;
+    output.innerHTML = `<p class="note">${t(cut ? "sql.first" : "sql.rows", { n: full(shown.length) })}</p>${rawTable(d.columns, shown)}`;
+  } catch (e) {
+    console.error(e);
+    output.innerHTML = `<p class="state state--bad">${icon("alert")}${t("error.server")}</p>`;
+  }
 }
+
+const dropzone = byId("upload-zone");
+const highlight = on => dropzone.classList.toggle("dropzone--over", on);
+dropzone.addEventListener("dragover", e => { e.preventDefault(); highlight(true); });
+dropzone.addEventListener("dragleave", () => highlight(false));
+dropzone.addEventListener("drop", e => {
+  e.preventDefault();
+  highlight(false);
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  if (!/\.(csv|xlsx)$/i.test(file.name)) { showToast(t("upload.badType"), "error"); return; }
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  byId("file-input").files = transfer.files;
+  handleUpload();
+});
+
+// ── Start ─────────────────────────────────────────────────────
+applyTranslations();
+loadSources().then(showRoute).catch(e => { console.error(e); showToast(t("error.server"), "error"); });
+setInterval(() => {
+  if (currentPage() === "dashboard" && !document.hidden) loadDashboard().catch(e => console.warn("Refresh failed:", e));
+}, REFRESH_MS);

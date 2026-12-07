@@ -3,12 +3,12 @@ DataPulse — Pipeline Engine
 Real ETL engine: Bronze (raw) → Silver (cleaned) → Gold (business).
 """
 
-import time
-import traceback
 from datetime import datetime
 import pandas as pd
-from database import get_session, get_engine, TableRegistry, PipelineRun, LineageEdge, QualityScore, DataProfile
-from pipeline.quality import QualityEngine
+from sqlalchemy import inspect
+from database import get_session, get_engine, TableRegistry, PipelineRun, LineageEdge, QualityScore, DataProfile, Alert
+from pipeline.cleaning import ISSUES_COL, infer_types, is_text
+from pipeline.quality import QualityEngine, column_kind
 from pipeline.profiler import DataProfiler
 from pipeline.schema_tracker import SchemaTracker
 from pipeline.alerting import AlertEngine
@@ -23,6 +23,7 @@ class PipelineEngine:
         """Ingest raw data into Bronze layer as-is. Returns (table_name, run)."""
         table_name = f"bronze_{source_name}"
         run = cls._start_run(f"{source_name}: ingest → bronze", None, table_name, None, "bronze")
+        AlertEngine.clear_outdated(table_name)
         session = get_session()
         engine = get_engine()
 
@@ -30,8 +31,11 @@ class PipelineEngine:
             rows_in = len(df)
             df.to_sql(table_name, engine, if_exists="replace", index=False)
 
+            # Bronze keeps the raw text; schema, profile and quality describe the detected types
+            df, _ = infer_types(df)
             # Register table
-            cls._register_table(session, table_name, source_name, "bronze", len(df), df, source_id)
+            previous_rows = cls._register_table(session, table_name, source_name, "bronze", len(df), df, source_id)
+            AlertEngine.check_volume_anomaly(table_name, len(df), previous_rows, run.id)
             # Schema snapshot
             SchemaTracker.snapshot(table_name, df)
             # Profile
@@ -43,14 +47,13 @@ class PipelineEngine:
 
             cls._complete_run(session, run, "success", rows_in, len(df))
             # Lineage
-            cls._add_lineage(session, f"source:{source_name}", table_name, "raw_ingest")
+            cls._set_lineage(session, [f"source:{source_name}"], table_name, "raw_ingest")
 
             session.commit()
-            AlertEngine.info(f"Bronze ingestion complete: {table_name} ({len(df):,} rows)", table_name)
             return table_name, run
         except Exception as e:
             cls._fail_run(session, run, str(e))
-            AlertEngine.check_pipeline_failure(f"ingest:{source_name}", str(e), run.id)
+            AlertEngine.check_pipeline_failure(f"ingest:{source_name}", str(e), run.id, table_name)
             raise
         finally:
             session.close()
@@ -62,98 +65,89 @@ class PipelineEngine:
         silver_name = bronze_table.replace("bronze_", "silver_")
         display = bronze_table.replace("bronze_", "")
         run = cls._start_run(f"{display}: bronze → silver", bronze_table, silver_name, "bronze", "silver")
+        AlertEngine.clear_outdated(silver_name)
         session = get_session()
         engine = get_engine()
 
         try:
-            df = pd.read_sql_table(bronze_table, engine)
-            rows_in = len(df)
+            raw = pd.read_sql_table(bronze_table, engine)
+            rows_in = len(raw)
             transforms = []
 
-            # 1. Remove exact duplicates
-            before = len(df)
-            df = df.drop_duplicates()
-            dupes = before - len(df)
+            # 1. Detect types, then remove rows that were identical in bronze
+            typed, issues = infer_types(raw)
+            converted = [c for c in raw.columns if typed[c].dtype != raw[c].dtype]
+            if converted:
+                transforms.append(f"detected numbers/dates in {', '.join(converted)}")
+            df = typed[~raw.duplicated()].copy()
+            issues = issues[df.index]
+            dupes = rows_in - len(df)
             if dupes > 0:
                 transforms.append(f"removed {dupes} duplicate rows")
 
-            # 2. Trim whitespace on string columns
-            str_cols = df.select_dtypes(include=["object"]).columns
-            for col in str_cols:
-                df[col] = df[col].astype(str).str.strip()
-                df[col] = df[col].replace({"nan": None, "None": None, "": None})
-            if len(str_cols) > 0:
-                transforms.append(f"trimmed whitespace on {len(str_cols)} string columns")
-
-            # 3. Fix negative values in price/amount columns
+            # 2. Lowercase email columns
             for col in df.columns:
-                cl = col.lower()
-                if any(k in cl for k in ["price", "cost", "amount", "total"]) and pd.api.types.is_numeric_dtype(df[col]):
-                    neg = (df[col] < 0).sum()
-                    if neg > 0:
-                        df[col] = df[col].abs()
-                        transforms.append(f"fixed {neg} negative values in {col}")
-
-            # 4. Cap extreme outliers in quantity-like columns
-            for col in df.columns:
-                cl = col.lower()
-                if "quantity" in cl and pd.api.types.is_numeric_dtype(df[col]):
-                    q99 = df[col].quantile(0.99)
-                    outliers = (df[col] > q99 * 3).sum()
-                    if outliers > 0:
-                        df[col] = df[col].clip(upper=q99 * 3)
-                        transforms.append(f"capped {outliers} outliers in {col}")
-
-            # 5. Standardize date columns
-            for col in df.columns:
-                cl = col.lower()
-                if any(k in cl for k in ["date", "_at", "timestamp"]):
-                    try:
-                        df[col] = pd.to_datetime(df[col], errors="coerce")
-                        transforms.append(f"standardized dates in {col}")
-                    except Exception:
-                        pass
-
-            # 6. Lowercase email columns
-            for col in df.columns:
-                if "email" in col.lower() and col in str_cols:
-                    df[col] = df[col].astype(str).str.lower().replace({"nan": None})
+                if "email" in col.lower() and is_text(df[col]):
+                    df[col] = df[col].map(lambda v: v.lower() if isinstance(v, str) else v)
                     transforms.append(f"lowercased {col}")
 
+            # 3. Flag suspicious values. Never change them: a negative may be a refund.
+            for col in df.columns:
+                kind = column_kind(col)
+                if not pd.api.types.is_numeric_dtype(df[col]) or pd.api.types.is_bool_dtype(df[col]):
+                    continue
+                if kind == "money":
+                    issues[df[col] < 0] += f"negative {col}; "
+                if kind == "quantity":
+                    q99 = df[col].quantile(0.99)
+                    if q99 > 0:
+                        issues[df[col] > q99 * 3] += f"extreme {col}; "
+            issues = issues.str.rstrip("; ")
+            suspicious = issues[issues != ""]
+
             rows_out = len(df)
-            df.to_sql(silver_name, engine, if_exists="replace", index=False)
+            df.assign(**{ISSUES_COL: issues}).to_sql(silver_name, engine, if_exists="replace", index=False)
 
             cls._register_table(session, silver_name, display, "silver", rows_out, df, parent=bronze_table)
             SchemaTracker.snapshot(silver_name, df)
             cls._save_profiles(silver_name, df)
 
             # Quality with source comparison
-            source_df = pd.read_sql_table(bronze_table, engine)
-            key_cols = [c for c in df.columns if "_id" in c.lower()][:1]
-            scores = QualityEngine.score_all(df, source_df=source_df, key_columns=key_cols or None, last_updated=datetime.utcnow())
+            # The key is the first id column that is (almost) unique; the others just point to other tables
+            key_cols = [c for c in df.columns if (c == "id" or c.endswith("_id")) and df[c].nunique() >= len(df) * 0.95][:1]
+            scores = QualityEngine.score_all(df, source_df=typed, key_columns=key_cols or None, last_updated=datetime.utcnow())
             cls._save_quality(session, silver_name, "silver", scores, run.id)
             AlertEngine.check_quality(silver_name, scores, run.id)
 
+            if len(suspicious):
+                counts = suspicious.str.split("; ").explode().value_counts().to_dict()
+                summary = ", ".join(f"{n} {issue}" for issue, n in counts.items())
+                transforms.append(f"flagged {len(suspicious)} suspicious rows: {summary}")
+                session.add(Alert(
+                    severity="warning", category="quality", table_name=silver_name, run_id=run.id,
+                    message=f"{len(suspicious):,} suspicious rows in {silver_name}: {summary}", details=counts,
+                ))
+
             run.transformations_applied = transforms
             cls._complete_run(session, run, "success", rows_in, rows_out, rows_in - rows_out)
-            cls._add_lineage(session, bronze_table, silver_name, "clean_validate", "; ".join(transforms))
+            cls._set_lineage(session, [bronze_table], silver_name, "clean_validate", "; ".join(transforms))
 
             session.commit()
-            AlertEngine.info(f"Silver cleaning complete: {silver_name} ({rows_out:,} rows, {len(transforms)} transforms)", silver_name)
             return silver_name, run
         except Exception as e:
             cls._fail_run(session, run, str(e))
-            AlertEngine.check_pipeline_failure(f"clean:{bronze_table}", str(e), run.id)
+            AlertEngine.check_pipeline_failure(f"clean:{bronze_table}", str(e), run.id, silver_name)
             raise
         finally:
             session.close()
 
     # ── GOLD: Business Aggregations ────────────────────────────
     @classmethod
-    def aggregate_gold(cls, gold_name, sql_query, description="aggregation"):
-        """Execute an aggregation query to create a Gold table. Returns (table_name, run)."""
+    def aggregate_gold(cls, gold_name, sql_query, sources, description="aggregation"):
+        """Build a Gold table from the given Silver tables. Returns (table_name, run)."""
         full_name = f"gold_{gold_name}"
-        run = cls._start_run(f"{gold_name}: silver → gold", "silver.*", full_name, "silver", "gold")
+        run = cls._start_run(f"{gold_name}: silver → gold", ", ".join(sources), full_name, "silver", "gold")
+        AlertEngine.clear_outdated(full_name)
         session = get_session()
         engine = get_engine()
 
@@ -170,39 +164,31 @@ class PipelineEngine:
             cls._save_quality(session, full_name, "gold", scores, run.id)
 
             cls._complete_run(session, run, "success", 0, rows_out)
-            cls._add_lineage(session, "silver.*", full_name, description)
+            cls._set_lineage(session, sources, full_name, "aggregate", description)
 
             session.commit()
-            AlertEngine.info(f"Gold aggregation complete: {full_name} ({rows_out:,} rows)", full_name)
             return full_name, run
         except Exception as e:
             cls._fail_run(session, run, str(e))
-            AlertEngine.check_pipeline_failure(f"aggregate:{gold_name}", str(e), run.id)
+            AlertEngine.check_pipeline_failure(f"aggregate:{gold_name}", str(e), run.id, full_name)
             raise
         finally:
             session.close()
 
-    # ── FULL PIPELINE ──────────────────────────────────────────
     @classmethod
-    def run_full_pipeline(cls, source_name, df, source_id=None, gold_configs=None):
-        """Execute the complete Bronze → Silver → Gold pipeline."""
-        results = {"bronze": None, "silver": None, "gold": []}
-
-        # Bronze
-        bronze_table, bronze_run = cls.ingest_bronze(source_name, df, source_id)
-        results["bronze"] = {"table": bronze_table, "run_id": bronze_run.id}
-
-        # Silver
-        silver_table, silver_run = cls.clean_silver(bronze_table)
-        results["silver"] = {"table": silver_table, "run_id": silver_run.id}
-
-        # Gold (if configs provided)
-        if gold_configs:
-            for gc in gold_configs:
-                gold_table, gold_run = cls.aggregate_gold(gc["name"], gc["query"], gc.get("description", "aggregation"))
-                results["gold"].append({"table": gold_table, "run_id": gold_run.id})
-
-        return results
+    def run_gold(cls, configs):
+        """Build every Gold table whose Silver tables exist. Returns (run ids, names that failed)."""
+        existing = set(inspect(get_engine()).get_table_names())
+        run_ids, failed = [], []
+        for config in configs:
+            if not existing.issuperset(config["sources"]):
+                continue
+            try:
+                _, run = cls.aggregate_gold(config["name"], config["query"], config["sources"], config["description"])
+                run_ids.append(run.id)
+            except Exception:  # already recorded as a failed run and an alert
+                failed.append(config["name"])
+        return run_ids, failed
 
     # ── Helpers ─────────────────────────────────────────────────
     @staticmethod
@@ -232,6 +218,7 @@ class PipelineEngine:
 
     @staticmethod
     def _fail_run(session, run, error):
+        session.rollback()
         run.status = "failed"
         run.error_message = error
         run.completed_at = datetime.utcnow()
@@ -241,8 +228,10 @@ class PipelineEngine:
 
     @staticmethod
     def _register_table(session, name, display_name, layer, row_count, df, source_id=None, parent=None):
+        """Create or update the registry entry. Returns the previous row count (None if new)."""
         schema = [{"name": c, "type": str(df[c].dtype)} for c in df.columns]
         existing = session.query(TableRegistry).filter_by(name=name).first()
+        previous_rows = existing.row_count if existing else None
         if existing:
             existing.row_count = row_count
             existing.column_count = len(df.columns)
@@ -255,6 +244,7 @@ class PipelineEngine:
                 row_count=row_count, column_count=len(df.columns), schema_json=schema
             )
             session.add(t)
+        return previous_rows
 
     @staticmethod
     def _save_quality(session, table_name, layer, scores, run_id):
@@ -290,8 +280,8 @@ class PipelineEngine:
             session.close()
 
     @staticmethod
-    def _add_lineage(session, source, target, transform, desc=None):
-        existing = session.query(LineageEdge).filter_by(source_table=source, target_table=target).first()
-        if not existing:
-            edge = LineageEdge(source_table=source, target_table=target, transformation=transform, description=desc)
-            session.add(edge)
+    def _set_lineage(session, sources, target, transform, desc=None):
+        """Replace the links that feed a table."""
+        session.query(LineageEdge).filter_by(target_table=target).delete()
+        for source in sources:
+            session.add(LineageEdge(source_table=source, target_table=target, transformation=transform, description=desc))

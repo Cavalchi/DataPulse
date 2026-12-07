@@ -5,25 +5,51 @@ Completeness, Accuracy, Consistency, Freshness, Uniqueness.
 """
 
 import re
-from datetime import datetime, timedelta
+import unicodedata
+from datetime import datetime
 import pandas as pd
+
+# Short words must match exactly: "age" is inside "percentage", "idade" inside "cidade", "custo" inside "customer"
+_KIND_WORDS = {
+    "age": "age", "idade": "age", "cost": "money", "custo": "money", "qty": "quantity", "qtd": "quantity", "qtde": "quantity",
+}
+_KIND_PARTS = [
+    ("email", "email"), ("phone", "phone"), ("telefone", "phone"), ("celular", "phone"),
+    ("stock", "stock"), ("estoque", "stock"), ("quantity", "quantity"), ("quantidade", "quantity"),
+    ("price", "money"), ("preco", "money"), ("amount", "money"), ("valor", "money"), ("total", "money"),
+]
+
+
+def column_kind(name):
+    """What a column holds, judging by its name: email, phone, stock, quantity, age, money or None."""
+    plain = unicodedata.normalize("NFKD", name.lower()).encode("ascii", "ignore").decode()
+    for part, kind in _KIND_PARTS:
+        if part in plain:
+            return kind
+    return next((_KIND_WORDS[w] for w in re.split(r"[^a-z]+", plain) if w in _KIND_WORDS), None)
+
+
+def _to_number(series):
+    return pd.to_numeric(series, errors="coerce")
 
 
 class QualityEngine:
     """Calculate data quality scores from real DataFrames."""
 
-    # ── Common validation rules by column name pattern ─────────
+    WEIGHTS = {"completeness": 0.25, "accuracy": 0.25, "consistency": 0.20, "freshness": 0.15, "uniqueness": 0.15}
+
+    # A dataset is fully fresh for a day and fully stale after a week
+    FRESH_HOURS = 24
+    STALE_HOURS = 24 * 7
+
+    # ── Validation rules by kind of column: each returns True per valid value ──
     ACCURACY_RULES = {
-        "email": lambda v: bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(v))),
-        "phone": lambda v: bool(re.match(r"^[\d\+\-\(\)\s]{7,20}$", str(v))),
-        "price": lambda v: pd.notna(v) and float(v) >= 0,
-        "cost": lambda v: pd.notna(v) and float(v) >= 0,
-        "amount": lambda v: pd.notna(v) and float(v) >= 0,
-        "total": lambda v: pd.notna(v) and float(v) >= 0,
-        "quantity": lambda v: pd.notna(v) and 0 < float(v) <= 10000,
-        "age": lambda v: pd.notna(v) and 0 < float(v) <= 150,
-        "unit_price": lambda v: pd.notna(v) and float(v) >= 0,
-        "stock": lambda v: pd.notna(v) and float(v) >= 0,
+        "email": lambda s: s.astype(str).str.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+"),
+        "phone": lambda s: s.astype(str).str.fullmatch(r"(?:[+\-().\sx]*\d){7,18}[)\s]*"),
+        "stock": lambda s: _to_number(s) >= 0,
+        "quantity": lambda s: _to_number(s).between(0, 10000, inclusive="right"),
+        "age": lambda s: _to_number(s).between(0, 150),
+        "money": lambda s: _to_number(s) >= 0,
     }
 
     @staticmethod
@@ -64,18 +90,11 @@ class QualityEngine:
         passed_checks = 0
 
         for col in df.columns:
-            col_lower = col.lower()
-            for pattern, rule in cls.ACCURACY_RULES.items():
-                if pattern in col_lower:
-                    non_null = df[col].dropna()
-                    total_checks += len(non_null)
-                    for val in non_null:
-                        try:
-                            if rule(val):
-                                passed_checks += 1
-                        except (ValueError, TypeError):
-                            pass
-                    break
+            kind = column_kind(col)
+            if kind:
+                non_null = df[col].dropna()
+                total_checks += len(non_null)
+                passed_checks += int(cls.ACCURACY_RULES[kind](non_null).sum())
 
         if total_checks == 0:
             return 100.0
@@ -133,8 +152,8 @@ class QualityEngine:
             return 100.0
 
         if key_columns and all(k in df_source.columns and k in df_target.columns for k in key_columns):
-            source_keys = set(df_source[key_columns].apply(tuple, axis=1))
-            target_keys = set(df_target[key_columns].apply(tuple, axis=1))
+            source_keys = set(zip(*(df_source[key_columns].dropna()[k] for k in key_columns)))
+            target_keys = set(zip(*(df_target[key_columns].dropna()[k] for k in key_columns)))
             if not source_keys:
                 return 100.0
             matched = len(source_keys & target_keys)
@@ -144,24 +163,19 @@ class QualityEngine:
         ratio = len(df_target) / max(len(df_source), 1)
         return round(min(ratio * 100, 100), 2)
 
-    @staticmethod
-    def score_freshness(last_updated, max_age_minutes=60):
-        """
-        Freshness: Score based on how recent the data is.
-        100 = just updated, 0 = older than max_age_minutes.
-        """
-        if last_updated is None:
+    @classmethod
+    def score_freshness(cls, loaded_at):
+        """100 while the data is recent, dropping to 0 as it becomes stale."""
+        if loaded_at is None:
             return 0.0
+        age_hours = (datetime.utcnow() - loaded_at).total_seconds() / 3600
+        remaining = (cls.STALE_HOURS - age_hours) / (cls.STALE_HOURS - cls.FRESH_HOURS)
+        return round(min(max(remaining, 0), 1) * 100, 2)
 
-        if isinstance(last_updated, str):
-            last_updated = datetime.fromisoformat(last_updated)
-
-        age = (datetime.utcnow() - last_updated).total_seconds() / 60
-        if age <= 0:
-            return 100.0
-        if age >= max_age_minutes:
-            return 0.0
-        return round((1 - age / max_age_minutes) * 100, 2)
+    @classmethod
+    def overall(cls, scores):
+        """Weighted average: completeness and accuracy matter most."""
+        return round(sum(scores[dim] * weight for dim, weight in cls.WEIGHTS.items()), 2)
 
     @staticmethod
     def score_uniqueness(df, key_columns=None):
@@ -183,7 +197,7 @@ class QualityEngine:
         return round((unique / total) * 100, 2)
 
     @classmethod
-    def score_all(cls, df, source_df=None, key_columns=None, last_updated=None, max_age_minutes=60):
+    def score_all(cls, df, source_df=None, key_columns=None, last_updated=None):
         """
         Compute all 5 quality dimensions and overall score.
         Returns dict with all scores.
@@ -195,33 +209,19 @@ class QualityEngine:
             df,
             key_columns
         )
-        freshness = cls.score_freshness(last_updated, max_age_minutes)
+        freshness = cls.score_freshness(last_updated)
         uniqueness = cls.score_uniqueness(df, key_columns)
 
-        # Weighted average: completeness and accuracy matter most
-        weights = {
-            "completeness": 0.25,
-            "accuracy": 0.25,
-            "consistency": 0.20,
-            "freshness": 0.15,
-            "uniqueness": 0.15,
-        }
-        overall = round(
-            completeness * weights["completeness"] +
-            accuracy * weights["accuracy"] +
-            consistency * weights["consistency"] +
-            freshness * weights["freshness"] +
-            uniqueness * weights["uniqueness"],
-            2
-        )
-
-        return {
+        scores = {
             "completeness": completeness,
             "accuracy": accuracy,
             "consistency": consistency,
             "freshness": freshness,
             "uniqueness": uniqueness,
-            "overall": overall,
+        }
+        return {
+            **scores,
+            "overall": cls.overall(scores),
             "detail_completeness": cls.score_completeness_detail(df),
             "detail_accuracy": cls.score_accuracy_detail(df),
         }

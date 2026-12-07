@@ -24,20 +24,7 @@ class DataProfiler:
         if pd.api.types.is_datetime64_any_dtype(series):
             return "datetime"
 
-        # Check if string column could be date
-        if pd.api.types.is_object_dtype(series):
-            non_null = series.dropna()
-            if len(non_null) > 0:
-                sample = non_null.head(20)
-                date_count = 0
-                for val in sample:
-                    try:
-                        pd.to_datetime(val)
-                        date_count += 1
-                    except (ValueError, TypeError):
-                        pass
-                if date_count >= len(sample) * 0.8:
-                    return "date_string"
+        if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
             return "string"
 
         return "unknown"
@@ -106,8 +93,8 @@ class DataProfiler:
             profile["distribution"] = cls._compute_distribution(non_null)
 
         # String stats
-        elif pd.api.types.is_object_dtype(series):
-            lengths = non_null.str.len()
+        elif pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
+            lengths = non_null.astype(str).str.len()
             if lengths.notna().any():
                 profile["min_value"] = str(int(lengths.min()))
                 profile["max_value"] = str(int(lengths.max()))

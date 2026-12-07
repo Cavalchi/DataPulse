@@ -4,6 +4,7 @@ Generates real alerts based on pipeline events and data quality conditions.
 """
 
 from datetime import datetime
+from sqlalchemy import func
 from database import get_session, Alert
 
 
@@ -15,7 +16,6 @@ class AlertEngine:
         "quality_error": 70.0,     # critical quality threshold
         "completeness_warning": 90.0,
         "accuracy_warning": 90.0,
-        "freshness_max_minutes": 120,
         "volume_deviation_pct": 50,  # alert if row count deviates > 50% from previous
     }
 
@@ -71,7 +71,7 @@ class AlertEngine:
             session.close()
 
     @classmethod
-    def check_pipeline_failure(cls, pipeline_name, error_message, run_id=None):
+    def check_pipeline_failure(cls, pipeline_name, error_message, run_id=None, table_name=None):
         """Generate alert for pipeline failure."""
         session = get_session()
         try:
@@ -79,7 +79,7 @@ class AlertEngine:
                 severity="error",
                 category="pipeline_failure",
                 message=f"Pipeline failed: {pipeline_name} — {error_message}",
-                table_name=pipeline_name,
+                table_name=table_name,
                 run_id=run_id,
                 details={"error": error_message},
             )
@@ -92,7 +92,7 @@ class AlertEngine:
     @classmethod
     def check_volume_anomaly(cls, table_name, current_count, previous_count, run_id=None):
         """Generate alert if row count deviates significantly."""
-        if previous_count == 0:
+        if not previous_count:
             return None
 
         deviation = abs(current_count - previous_count) / previous_count * 100
@@ -120,30 +120,30 @@ class AlertEngine:
         return None
 
     @staticmethod
-    def info(message, table_name=None, category="info", run_id=None):
-        """Log an informational alert."""
+    def clear_outdated(table_name):
+        """A new run measures the table again, so its old quality and failure alerts no longer apply."""
         session = get_session()
         try:
-            a = Alert(
-                severity="info",
-                category=category,
-                message=message,
-                table_name=table_name,
-                run_id=run_id,
-            )
-            session.add(a)
+            session.query(Alert) \
+                .filter(Alert.table_name == table_name, Alert.resolved.is_(False),
+                        Alert.category.in_(["quality", "pipeline_failure"])) \
+                .update({"resolved": True, "resolved_at": datetime.utcnow()})
             session.commit()
-            return a
         finally:
             session.close()
 
     @staticmethod
-    def get_active(limit=20):
+    def _open_problems(query, tables):
+        """Unresolved warnings and errors, optionally only for some tables."""
+        query = query.filter(Alert.resolved.is_(False), Alert.severity != "info")
+        return query if tables is None else query.filter(Alert.table_name.in_(tables))
+
+    @classmethod
+    def get_active(cls, limit=20, tables=None):
         """Get recent unresolved alerts."""
         session = get_session()
         try:
-            alerts = session.query(Alert) \
-                .filter_by(resolved=False) \
+            alerts = cls._open_problems(session.query(Alert), tables) \
                 .order_by(Alert.created_at.desc()) \
                 .limit(limit) \
                 .all()
@@ -174,14 +174,12 @@ class AlertEngine:
         finally:
             session.close()
 
-    @staticmethod
-    def get_summary():
+    @classmethod
+    def get_summary(cls, tables=None):
         """Count alerts by severity."""
         session = get_session()
         try:
-            from sqlalchemy import func
-            result = session.query(Alert.severity, func.count(Alert.id)) \
-                .filter_by(resolved=False) \
+            result = cls._open_problems(session.query(Alert.severity, func.count(Alert.id)), tables) \
                 .group_by(Alert.severity) \
                 .all()
             return {sev: count for sev, count in result}

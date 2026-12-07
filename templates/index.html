@@ -3,421 +3,320 @@
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DataPulse — Pipeline Intelligence Platform</title>
-  <meta name="description" content="Real-time data pipeline observability with Medallion Architecture monitoring.">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DataPulse: o que há de errado na sua planilha</title>
+  <meta name="description" content="Envie uma planilha e veja linhas repetidas, valores suspeitos e campos vazios.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link
-    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap"
-    rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/style.css">
-  <style>
-    .lang-switcher {
-      display: flex;
-      gap: 4px;
-      padding: 8px 16px
-    }
-
-    .lang-btn {
-      font-family: var(--font-sans);
-      font-size: .7rem;
-      font-weight: 600;
-      padding: 4px 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: transparent;
-      color: var(--text-muted);
-      cursor: pointer;
-      transition: all .2s;
-      letter-spacing: .5px
-    }
-
-    .lang-btn:hover {
-      background: var(--bg-input);
-      color: var(--text-primary)
-    }
-
-    .lang-btn.active {
-      background: rgba(184, 41, 234, .15);
-      color: var(--purple);
-      border-color: rgba(184, 41, 234, .3);
-      box-shadow: 0 0 8px rgba(184, 41, 234, .2)
-    }
-  </style>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script type="importmap">
+    {"imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }}
+  </script>
 </head>
 
 <body>
+  <!-- Icons: Lucide (ISC licence) -->
+  <svg hidden aria-hidden="true">
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 3v12M17 8l-5-5-5 5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3M7 10l5 5 5-5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5" /></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01" /></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" /></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14" /></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m6 3 14 9-14 9z" /></symbol>
+    <symbol id="i-frame" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" /></symbol>
+  </svg>
 
-  <!-- ── SIDEBAR NAV ─────────────────────────────── -->
-  <nav class="sidebar" id="sidebar">
-    <div class="sidebar__brand">
-      <div class="sidebar__logo">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-        </svg>
-        <span class="pulse-dot"></span>
+  <a class="skip" href="#main" onclick="event.preventDefault(); document.getElementById('main').focus()" data-i18n="nav.skip"></a>
+
+  <header class="topbar" id="topbar">
+    <div class="container topbar__row">
+      <a class="brand" href="#dashboard" data-page="dashboard" data-i18n-label="nav.home">
+        <svg class="brand__mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="13" width="6" height="8" /><rect x="9" y="8" width="6" height="13" /><rect x="16" y="3" width="6" height="18" /></svg>
+        DataPulse
+      </a>
+
+      <div class="picker" id="dataset-selector" hidden>
+        <button type="button" class="picker__button" id="dataset-current" aria-expanded="false" aria-controls="dataset-dropdown" onclick="toggleDatasetDropdown()">
+          <span class="visually-hidden" data-i18n="ds.pick"></span>
+          <span class="picker__name" id="dataset-name"></span>
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron" /></svg>
+        </button>
+        <div class="picker__menu" id="dataset-dropdown" hidden></div>
       </div>
-      <div>
-        <div class="sidebar__title">DATAPULSE</div>
-        <div class="sidebar__sub">Pipeline Intelligence</div>
-      </div>
-    </div>
-    <div class="sidebar__nav">
-      <div class="nav-section" data-i18n="nav.analytics">ANÁLISES</div>
-      <a class="nav-item active" data-page="dashboard" id="nav-dashboard">
-        <span class="nav-icon">📊</span> <span data-i18n="nav.dashboard">Painel</span>
-      </a>
-      <div class="nav-section" data-i18n="nav.dataLayers">CAMADAS DE DADOS</div>
-      <a class="nav-item" data-page="bronze" id="nav-bronze">
-        <span class="nav-icon layer-icon layer-icon--bronze"></span> Bronze
-        <span class="nav-badge" id="badge-bronze"></span>
-      </a>
-      <a class="nav-item" data-page="silver" id="nav-silver">
-        <span class="nav-icon layer-icon layer-icon--silver"></span> Silver
-        <span class="nav-badge" id="badge-silver"></span>
-      </a>
-      <a class="nav-item" data-page="gold" id="nav-gold">
-        <span class="nav-icon layer-icon layer-icon--gold"></span> Gold
-        <span class="nav-badge" id="badge-gold"></span>
-      </a>
-      <div class="nav-section" data-i18n="nav.operations">OPERAÇÕES</div>
-      <a class="nav-item" data-page="runs" id="nav-runs">
-        <span class="nav-icon">🔄</span> <span data-i18n="nav.pipelineRuns">Execuções</span>
-      </a>
-      <a class="nav-item" data-page="quality" id="nav-quality">
-        <span class="nav-icon">✅</span> <span data-i18n="nav.dataQuality">Qualidade</span>
-      </a>
-      <a class="nav-item" data-page="alerts" id="nav-alerts">
-        <span class="nav-icon">🔔</span> <span data-i18n="nav.alerts">Alertas</span>
-        <span class="nav-badge" id="badge-alerts">0</span>
-      </a>
-      <a class="nav-item" data-page="lineage" id="nav-lineage">
-        <span class="nav-icon">🔗</span> <span data-i18n="nav.lineage">Linhagem</span>
-      </a>
-      <a class="nav-item" data-page="upload" id="nav-upload">
-        <span class="nav-icon">📤</span> <span data-i18n="nav.upload">Upload & Config</span>
-      </a>
-    </div>
-    <div class="lang-switcher">
-      <button class="lang-btn active" data-lang="pt" onclick="setLanguage('pt')">PT</button>
-      <button class="lang-btn" data-lang="en" onclick="setLanguage('en')">EN</button>
-      <button class="lang-btn" data-lang="es" onclick="setLanguage('es')">ES</button>
-    </div>
-    <div class="sidebar__footer">
-      <div class="sidebar__live"><span class="live-dot"></span> LIVE</div>
-      <div class="sidebar__clock" id="clock"></div>
-    </div>
-  </nav>
 
-  <!-- ── MAIN CONTENT ────────────────────────────── -->
-  <main class="main-content">
+      <button type="button" class="icon-button topbar__toggle" id="menu-toggle" aria-expanded="false" aria-controls="topbar-menu" data-i18n-label="nav.menu" onclick="setMenu(this.getAttribute('aria-expanded') !== 'true')">
+        <svg class="icon" aria-hidden="true"><use href="#i-menu" /></svg>
+      </button>
 
-    <!-- Dataset Selector -->
-    <div class="dataset-selector" id="dataset-selector" style="display:none">
-      <div class="dataset-selector__current" id="dataset-current" onclick="toggleDatasetDropdown()">
-        <div class="dataset-selector__info">
-          <span class="dataset-selector__icon">📂</span>
-          <div>
-            <div class="dataset-selector__name" id="dataset-name">Nenhum dataset</div>
-            <div class="dataset-selector__meta" id="dataset-meta">Faça upload de um CSV para começar</div>
-          </div>
+      <div class="topbar__menu" id="topbar-menu">
+        <nav class="nav">
+          <a href="#dashboard" data-page="dashboard" data-i18n="nav.dashboard"></a>
+          <a href="#lineage" data-page="lineage" data-i18n="nav.lineage"></a>
+          <a href="#quality" data-page="quality" data-i18n="nav.quality"></a>
+          <a href="#alerts" data-page="alerts"><span data-i18n="nav.alerts"></span> <span class="nav__count" id="badge-alerts"></span></a>
+          <a href="#silver" data-page="silver" data-group="tables" data-i18n="nav.tables"></a>
+          <a href="#runs" data-page="runs" data-i18n="nav.runs"></a>
+        </nav>
+        <div class="langs" role="group" data-i18n-label="nav.language">
+          <button type="button" class="lang-btn" data-lang="pt" lang="pt" aria-label="Português" onclick="setLanguage('pt')">PT</button>
+          <button type="button" class="lang-btn" data-lang="en" lang="en" aria-label="English" onclick="setLanguage('en')">EN</button>
+          <button type="button" class="lang-btn" data-lang="es" lang="es" aria-label="Español" onclick="setLanguage('es')">ES</button>
         </div>
-        <span class="dataset-selector__arrow" id="dataset-arrow">▾</span>
+        <a class="button" href="#upload" data-page="upload"><svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg><span data-i18n="nav.upload"></span></a>
       </div>
-      <div class="dataset-selector__dropdown" id="dataset-dropdown"></div>
     </div>
+  </header>
 
-    <!-- ═══ DASHBOARD (Gold-powered analytics) ═══ -->
-    <div class="page active" id="page-dashboard">
-      <div class="empty-state" id="empty-state">
-        <div class="empty-state__icon">📊</div>
-        <h2 class="empty-state__title" data-i18n="empty.title">Bem-vindo ao DataPulse</h2>
-        <p class="empty-state__text" data-i18n="empty.text">Carregue o dataset demo ou faça upload de um CSV para
-          processar dados pelo pipeline Medallion (Bronze → Silver → Gold).</p>
-        <button class="btn btn--primary btn--lg" id="btn-load-demo" onclick="loadDemo()" data-i18n="empty.btn">🚀
-          Carregar Dataset Demo</button>
-        <p class="empty-state__hint" data-i18n="empty.hint">Gera ~22.000 registros de e-commerce com problemas de
-          qualidade intencionais</p>
+  <main class="container main" id="main" tabindex="-1">
+
+    <!-- ═══ OVERVIEW ═══ -->
+    <div class="page" id="page-dashboard" hidden>
+      <div class="skeleton" id="dashboard-loading" role="status">
+        <span class="visually-hidden" data-i18n="busy.reading"></span>
+        <div class="skeleton__head"></div>
+        <div class="skeleton__stage"></div>
       </div>
-      <div id="dashboard-content" style="display:none">
-        <div class="header-bar">
-          <h1 class="page-title" data-i18n="dash.title">Painel</h1>
-          <div class="header-actions">
-            <button class="btn btn--secondary btn--icon" onclick="rerunPipeline()" id="btn-rerun" title="Reprocessar"
-              data-i18n="dash.rerun">🔄 Reprocessar Pipeline</button>
-            <button class="btn btn--secondary btn--icon" onclick="navigate('upload')" title="Upload"
-              data-i18n="dash.upload">📤 Upload</button>
-          </div>
+
+      <section class="welcome" id="empty-state" hidden>
+        <h1 data-i18n="empty.title"></h1>
+        <p class="lead" data-i18n="empty.text"></p>
+        <div class="actions">
+          <a class="button button--primary" href="#upload" data-page="upload"><svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg><span data-i18n="nav.upload"></span></a>
+          <button type="button" class="button" id="btn-load-demo" onclick="loadDemo()" data-i18n="empty.demo"></button>
         </div>
-        <!-- KPI Bar -->
-        <div class="metrics-bar">
-          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.totalRevenue">RECEITA
-              TOTAL</span><span class="metric-card__value text-cyan" id="kpi-revenue">—</span></div>
-          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.avgOrder">TICKET MÉDIO</span><span
-              class="metric-card__value text-blue" id="kpi-aov">—</span></div>
-          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.totalOrders">TOTAL
-              PEDIDOS</span><span class="metric-card__value text-green" id="kpi-orders">—</span></div>
-          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.uniqueCustomers">CLIENTES
-              ÚNICOS</span><span class="metric-card__value text-purple" id="kpi-customers">—</span></div>
-          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.qualityScore">SCORE
-              QUALIDADE</span><span class="metric-card__value text-amber" id="kpi-quality">—</span></div>
-          <div class="metric-card"><span class="metric-card__label" data-i18n="dash.pipelineStatus">STATUS
-              PIPELINE</span><span class="metric-card__value text-green" id="kpi-status">—</span></div>
-        </div>
-        <!-- Medallion Flow -->
-        <div class="card card--wide">
-          <h2 class="card__header">MEDALLION ARCHITECTURE FLOW <span class="card__header-badge"
-              id="freshness-badge">FRESHNESS —</span></h2>
-          <div class="medallion-flow">
-            <div class="flow-node flow-node--bronze">
-              <div class="flow-node__ring"></div><span class="flow-node__label">BRONZE</span><span
-                class="flow-node__sublabel">Raw Ingestion</span><span class="flow-node__rows"
-                id="flow-bronze-rows">—</span><span class="flow-node__count" id="flow-bronze-tables">0 tables</span>
-            </div>
-            <div class="flow-arrow">
-              <div class="flow-arrow__line"></div>
-              <div class="flow-arrow__particles"><span class="particle p1"></span><span class="particle p2"></span><span
-                  class="particle p3"></span></div><span class="flow-arrow__label">Clean & Validate</span>
-            </div>
-            <div class="flow-node flow-node--silver">
-              <div class="flow-node__ring"></div><span class="flow-node__label">SILVER</span><span
-                class="flow-node__sublabel">Cleaned & Enriched</span><span class="flow-node__rows"
-                id="flow-silver-rows">—</span><span class="flow-node__count" id="flow-silver-tables">0 tables</span>
-            </div>
-            <div class="flow-arrow">
-              <div class="flow-arrow__line"></div>
-              <div class="flow-arrow__particles"><span class="particle p1"></span><span class="particle p2"></span><span
-                  class="particle p3"></span></div><span class="flow-arrow__label">Aggregate & Model</span>
-            </div>
-            <div class="flow-node flow-node--gold">
-              <div class="flow-node__ring"></div><span class="flow-node__label">GOLD</span><span
-                class="flow-node__sublabel">Business Analytics</span><span class="flow-node__rows"
-                id="flow-gold-rows">—</span><span class="flow-node__count" id="flow-gold-tables">0 tables</span>
+        <div class="flow"><div class="stage stage--overview" id="welcome-stage"></div></div>
+      </section>
+
+      <div id="dashboard-content" hidden>
+        <section class="verdict">
+          <div class="verdict__text">
+            <h1 id="verdict-title"></h1>
+            <p class="lead" id="verdict-note"></p>
+            <div class="actions">
+              <button type="button" class="button" id="btn-rerun" onclick="rerunPipeline()"><svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg><span data-i18n="rerun"></span></button>
             </div>
           </div>
+          <dl class="score" id="score">
+            <dt data-i18n="score.title"></dt>
+            <dd class="score__value"><span class="score__number" id="kpi-quality"></span> <span data-i18n="score.of"></span></dd>
+            <dd id="kpi-quality-note"></dd>
+          </dl>
+        </section>
+
+        <section class="flow">
+          <h2 class="visually-hidden" data-i18n="path.title"></h2>
+          <div class="stage stage--overview" id="overview-stage"></div>
+          <dl class="flow__numbers">
+            <div><dt data-i18n="path.received"></dt><dd id="kpi-rows"></dd></div>
+            <div><dt><i class="swatch swatch--duplicate"></i><span data-i18n="path.duplicates"></span></dt><dd id="kpi-duplicates"></dd></div>
+            <div><dt><i class="swatch swatch--suspicious"></i><span data-i18n="path.suspicious"></span></dt><dd id="kpi-suspicious"></dd></div>
+            <div><dt><i class="swatch swatch--rows"></i><span data-i18n="path.ready"></span></dt><dd id="kpi-ready"></dd></div>
+          </dl>
+        </section>
+
+        <div class="split">
+          <section id="found-section">
+            <h2 data-i18n="found.title"></h2>
+            <div id="found-issues"></div>
+          </section>
+          <section>
+            <h2 data-i18n="emptyCols.title"></h2>
+            <div id="empty-columns"></div>
+          </section>
         </div>
-        <!-- Charts from GOLD data -->
-        <div class="grid-2">
-          <div class="card">
-            <h2 class="card__header">REVENUE TREND (from gold_daily_revenue)</h2>
-            <div class="chart-container chart-container--mid"><canvas id="chart-revenue"></canvas></div>
+
+        <!-- Only for datasets that feed Gold tables -->
+        <section class="sales" id="sales-section" hidden>
+          <div class="section-head">
+            <h2 data-i18n="sales.title"></h2>
+            <p class="note" data-i18n="sales.note"></p>
           </div>
-          <div class="card">
-            <h2 class="card__header">PRODUCT PERFORMANCE (from gold_product_performance)</h2>
-            <div class="chart-container chart-container--mid"><canvas id="chart-products"></canvas></div>
+          <div class="sales__top">
+            <dl class="sales__figures" id="sales-kpis">
+              <div class="sales__lead"><dt data-i18n="sales.revenue"></dt><dd id="kpi-revenue"></dd></div>
+              <div><dt data-i18n="sales.orders"></dt><dd id="kpi-orders"></dd></div>
+              <div><dt data-i18n="sales.customers"></dt><dd id="kpi-customers"></dd></div>
+              <div><dt data-i18n="sales.aov"></dt><dd id="kpi-aov"></dd></div>
+            </dl>
+            <figure id="card-revenue">
+              <figcaption data-i18n="sales.daily"></figcaption>
+              <div class="chart"><canvas id="chart-revenue" role="img" data-i18n-label="sales.daily"></canvas></div>
+            </figure>
           </div>
-        </div>
-        <div class="grid-2">
-          <div class="card">
-            <h2 class="card__header">CUSTOMER SEGMENTS (from gold_customer_segments)</h2>
-            <div class="chart-container chart-container--mid"><canvas id="chart-segments"></canvas></div>
+          <div class="sales__bars">
+            <section id="card-products"><h3 data-i18n="sales.products"></h3><div id="chart-products"></div></section>
+            <section id="card-segments"><h3 data-i18n="sales.segments"></h3><div id="chart-segments"></div></section>
+            <section id="card-payments"><h3 data-i18n="sales.payments"></h3><div id="chart-payments"></div></section>
           </div>
-          <div class="card">
-            <h2 class="card__header">PAYMENT METHODS (from gold_payment_analysis)</h2>
-            <div class="chart-container chart-container--mid"><canvas id="chart-payments"></canvas></div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h2 data-i18n="alerts.title"></h2>
+            <a href="#alerts" data-page="alerts" data-i18n="alerts.all"></a>
           </div>
-        </div>
-        <!-- Alerts Feed + Sufficiency -->
-        <div class="grid-2">
-          <div class="card">
-            <h2 class="card__header">RECENT ALERTS <span class="card__header-badge" id="alert-count-badge">0</span></h2>
-            <div class="alerts-feed" id="dashboard-alerts"></div>
-          </div>
-          <div class="card" id="sufficiency-card" style="display:none">
-            <h2 class="card__header">DATA SUFFICIENCY WARNINGS</h2>
-            <div id="sufficiency-warnings"></div>
-          </div>
-        </div>
+          <div id="dashboard-alerts"></div>
+        </section>
       </div>
     </div>
 
-    <!-- ═══ BRONZE PAGE ═══ -->
-    <div class="page" id="page-bronze">
-      <h1 class="page-title"><span class="layer-dot-lg layer-dot-lg--bronze"></span> <span
-          data-i18n="layer.bronze.title">Camada Bronze — Dados Brutos</span></h1>
-      <p class="page-desc" data-i18n="layer.bronze.desc">Dados exatamente como ingeridos. Sem transformações aplicadas.
-        Esta é a sua fonte da verdade.</p>
-      <div class="layer-table-list" id="bronze-tables"></div>
-      <div class="card" id="bronze-data-card" style="display:none">
-        <h2 class="card__header" id="bronze-data-title">TABLE</h2>
-        <div class="table-wrap table-wrap--tall">
-          <table class="data-table">
-            <thead id="bronze-thead"></thead>
-            <tbody id="bronze-tbody"></tbody>
-          </table>
-        </div>
+    <!-- ═══ PATH (3D) ═══ -->
+    <div class="page" id="page-lineage" hidden>
+      <div class="page-head">
+        <h1 data-i18n="lineage.title"></h1>
+        <p class="note" data-i18n="lineage.desc"></p>
       </div>
+      <section class="flow">
+        <div class="stage" id="lineage-graph"></div>
+        <div class="stage-info" id="lineage-info" role="status"></div>
+      </section>
+      <ul class="legend" id="lineage-legend">
+        <li><i class="swatch swatch--rows"></i><span data-i18n="lin.legendRows"></span></li>
+        <li><i class="swatch swatch--duplicate"></i><span data-i18n="path.duplicates"></span></li>
+        <li><i class="swatch swatch--suspicious"></i><span data-i18n="path.suspicious"></span></li>
+        <li data-i18n="lin.legendScale"></li>
+      </ul>
+      <div id="lineage-summary"></div>
     </div>
 
-    <!-- ═══ SILVER PAGE ═══ -->
-    <div class="page" id="page-silver">
-      <h1 class="page-title"><span class="layer-dot-lg layer-dot-lg--silver"></span> <span
-          data-i18n="layer.silver.title">Camada Silver — Dados Limpos</span></h1>
-      <p class="page-desc" data-i18n="layer.silver.desc">Dados limpos, validados e enriquecidos. Pronto para análise e
-        agregações.</p>
-      <div class="layer-table-list" id="silver-tables"></div>
-      <div class="card" id="silver-transforms-card" style="display:none">
-        <h2 class="card__header">TRANSFORMATIONS APPLIED</h2>
-        <div id="silver-transforms">
-        </div>
+    <!-- ═══ QUALITY ═══ -->
+    <div class="page" id="page-quality" hidden>
+      <div class="page-head">
+        <h1 data-i18n="quality.title"></h1>
+        <p class="note" data-i18n="quality.desc"></p>
       </div>
-      <div class="card" id="silver-data-card" style="display:none">
-        <h2 class="card__header" id="silver-data-title">TABLE</h2>
-        <div class="table-wrap table-wrap--tall">
-          <table class="data-table">
-            <thead id="silver-thead"></thead>
-            <tbody id="silver-tbody"></tbody>
-          </table>
-        </div>
-      </div>
+      <div id="quality-dashboard"></div>
+      <dl class="glossary">
+        <div><dt data-i18n="q.completeness"></dt><dd data-i18n="qd.completeness"></dd></div>
+        <div><dt data-i18n="q.accuracy"></dt><dd data-i18n="qd.accuracy"></dd></div>
+        <div><dt data-i18n="q.consistency"></dt><dd data-i18n="qd.consistency"></dd></div>
+        <div><dt data-i18n="q.uniqueness"></dt><dd data-i18n="qd.uniqueness"></dd></div>
+        <div><dt data-i18n="q.freshness"></dt><dd data-i18n="qd.freshness"></dd></div>
+      </dl>
     </div>
 
-    <!-- ═══ GOLD PAGE ═══ -->
-    <div class="page" id="page-gold">
-      <h1 class="page-title"><span class="layer-dot-lg layer-dot-lg--gold"></span> <span
-          data-i18n="layer.gold.title">Camada Gold — Dados de Negócio</span></h1>
-      <p class="page-desc" data-i18n="layer.gold.desc">Dados agregados prontos para negócio. Estas tabelas alimentam o
-        Painel de análises.</p>
-      <div class="layer-table-list" id="gold-tables"></div>
-      <div class="card" id="gold-data-card" style="display:none">
-        <h2 class="card__header" id="gold-data-title">TABLE</h2>
-        <div class="table-wrap table-wrap--tall">
-          <table class="data-table">
-            <thead id="gold-thead"></thead>
-            <tbody id="gold-tbody"></tbody>
-          </table>
+    <!-- ═══ ALERTS ═══ -->
+    <div class="page" id="page-alerts" hidden>
+      <div class="page-head">
+        <h1 data-i18n="alerts.title"></h1>
+        <p class="note" data-i18n="alerts.desc"></p>
+      </div>
+      <div id="alerts-full-list"></div>
+    </div>
+
+    <!-- ═══ TABLES: original, organised, results and SQL share one heading ═══ -->
+    <div class="page-head" id="tables-head" hidden>
+      <h1 data-i18n="tables.title"></h1>
+      <nav class="tabs" data-i18n-label="tables.title">
+        <a href="#bronze" data-page="bronze" data-i18n="tables.bronze"></a>
+        <a href="#silver" data-page="silver" data-i18n="tables.silver"></a>
+        <a href="#gold" data-page="gold" data-i18n="tables.gold"></a>
+        <a href="#sql" data-page="sql" data-i18n="tables.sql"></a>
+      </nav>
+    </div>
+    <div class="page" id="page-bronze" data-group="tables" hidden>
+      <p class="note" data-i18n="layer.bronze"></p>
+      <div id="bronze-tables"></div>
+    </div>
+    <div class="page" id="page-silver" data-group="tables" hidden>
+      <p class="note" data-i18n="layer.silver"></p>
+      <div id="silver-tables"></div>
+      <section id="silver-transforms-card" hidden>
+        <h2 data-i18n="silver.transforms"></h2>
+        <dl class="transforms" id="silver-transforms"></dl>
+      </section>
+    </div>
+    <div class="page" id="page-gold" data-group="tables" hidden>
+      <p class="note" data-i18n="layer.gold"></p>
+      <div id="gold-tables"></div>
+    </div>
+    <div class="page" id="page-sql" data-group="tables" hidden>
+      <form class="sql" onsubmit="event.preventDefault(); runSQL()">
+        <label for="sql-input" data-i18n="sql.label"></label>
+        <textarea class="sql__input" id="sql-input" name="query" rows="4" spellcheck="false" autocomplete="off" placeholder="SELECT * FROM silver_raw_orders LIMIT 10"></textarea>
+        <button type="submit" class="button button--primary" data-i18n="sql.run"></button>
+      </form>
+      <div id="sql-result" role="status"></div>
+    </div>
+
+    <!-- ═══ HISTORY ═══ -->
+    <div class="page" id="page-runs" hidden>
+      <div class="page-head">
+        <h1 data-i18n="runs.title"></h1>
+        <p class="note" data-i18n="runs.desc"></p>
+      </div>
+      <div id="runs-table"></div>
+    </div>
+
+    <!-- ═══ UPLOAD ═══ -->
+    <div class="page" id="page-upload" hidden>
+      <div class="page-head"><h1 data-i18n="upload.title"></h1></div>
+      <div class="upload">
+        <div class="dropzone" id="upload-zone">
+          <h2 data-i18n="upload.drop"></h2>
+          <p class="note" id="upload-formats" data-i18n="upload.formats"></p>
+          <input class="visually-hidden" type="file" id="file-input" name="file" accept=".csv,.xlsx" aria-describedby="upload-formats" onchange="handleUpload()">
+          <label class="button button--primary" for="file-input"><svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg><span data-i18n="upload.choose"></span></label>
         </div>
-      </div>
-    </div>
-
-    <!-- ═══ PIPELINE RUNS PAGE ═══ -->
-    <div class="page" id="page-runs">
-      <h1 class="page-title" data-i18n="runs.title">Execuções do Pipeline</h1>
-      <p class="page-desc" data-i18n="runs.desc">Histórico completo de execuções com tempo, contagem de linhas e transformações.</p>
-      <div class="card">
-        <div class="table-wrap table-wrap--tall">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th data-i18n="runs.pipeline" style="min-width:200px">PIPELINE & TRANSFORMAÇÕES</th>
-                <th>CAMADA & MÉTODO</th>
-                <th data-i18n="runs.started">INÍCIO</th>
-                <th data-i18n="runs.duration">DURAÇÃO</th>
-                <th data-i18n="runs.rowsIn" style="min-width:140px">LINHAS ENT.</th>
-                <th data-i18n="runs.rowsOut" style="min-width:140px">LINHAS SAÍDA</th>
-                <th data-i18n="runs.dropped">DESCARTADAS</th>
-                <th data-i18n="runs.status">STATUS</th>
-              </tr>
-            </thead>
-            <tbody id="runs-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- ═══ DATA QUALITY PAGE ═══ -->
-    <div class="page" id="page-quality">
-      <h1 class="page-title" data-i18n="quality.title">Qualidade dos Dados</h1>
-      <p class="page-desc" data-i18n="quality.desc">Scores de qualidade em 5 dimensões calculados a partir de dados
-        reais.</p>
-      <div class="quality-dashboard" id="quality-dashboard"></div>
-    </div>
-
-    <!-- ═══ ALERTS PAGE ═══ -->
-    <div class="page" id="page-alerts">
-      <h1 class="page-title" data-i18n="alerts.title">🔔 Alertas</h1>
-      <p class="page-desc" data-i18n="alerts.desc">Alertas do sistema gerados por execuções de pipeline, verificações de
-        qualidade e detecção de anomalias.</p>
-      <div class="alerts-summary" id="alerts-summary"></div>
-      <div class="card">
-        <div class="alerts-feed" id="alerts-full-list" style="max-height:none"></div>
-      </div>
-    </div>
-
-    <!-- ═══ LINEAGE PAGE ═══ -->
-    <div class="page" id="page-lineage">
-      <h1 class="page-title" data-i18n="lineage.title">🔗 Linhagem de Dados</h1>
-      <p class="page-desc" data-i18n="lineage.desc">Grafo visual do fluxo de dados desde as fontes passando por Bronze →
-        Silver → Gold.</p>
-      <div class="card card--wide">
-        <div class="lineage-container" id="lineage-graph"><canvas id="lineage-canvas"></canvas></div>
-      </div>
-    </div>
-
-    <!-- ═══ UPLOAD PAGE ═══ -->
-    <div class="page" id="page-upload">
-      <h1 class="page-title" data-i18n="upload.title">Upload & Configuração</h1>
-      <p class="page-desc">Ingira dados no pipeline ou carregue o dataset demo.</p>
-      <div class="grid-2">
-        <div class="card">
-          <h2 class="card__header">UPLOAD CSV</h2>
-          <div class="upload-zone" id="upload-zone">
-            <div class="upload-zone__icon">📁</div>
-            <p class="upload-zone__text" data-i18n="upload.dragDrop">📂 Arraste um CSV aqui ou clique para selecionar
-            </p>
-            <input type="file" id="file-input" accept=".csv" style="display:none" onchange="handleUpload()">
-            <button class="btn btn--secondary" onclick="document.getElementById('file-input').click()">Escolher
-              Arquivo</button>
-          </div>
-          <p class="config-desc" data-i18n="upload.formats">Formatos aceitos: .csv (até 50MB)</p>
-        </div>
-        <div class="card">
-          <h2 class="card__header" data-i18n="upload.demoTitle">DATASET DEMO</h2>
-          <p class="config-desc" data-i18n="upload.demoDesc">Gere um conjunto de dados de e-commerce realístico com ~22K
-            registros incluindo pedidos, clientes, produtos e pagamentos.</p>
-          <div class="demo-tables">
-            <div class="demo-table-item">📦 <strong>raw_orders</strong> — 10.000 pedidos</div>
-            <div class="demo-table-item">👥 <strong>raw_customers</strong> — 2.000 clientes</div>
-            <div class="demo-table-item">🏷️ <strong>raw_products</strong> — 500 produtos</div>
-            <div class="demo-table-item">💳 <strong>raw_payments</strong> — 10.000 pagamentos</div>
-          </div>
-          <button class="btn btn--primary btn--lg" onclick="loadDemo()" data-i18n="upload.demoBtn">🚀 Carregar
-            Demo</button>
-        </div>
-      </div>
-      <div class="card" style="margin-top:var(--gap)">
-        <h2 class="card__header" data-i18n="upload.sqlTitle">CONSOLE SQL</h2>
-        <textarea class="sql-input" id="sql-input" data-i18n="upload.sqlPlaceholder"
-          placeholder="SELECT * FROM bronze_raw_orders LIMIT 10" rows="3"></textarea>
-        <button class="btn btn--secondary" onclick="runSQL()" data-i18n="upload.sqlRun">▶ Executar</button>
-        <div id="sql-result" style="margin-top:10px"></div>
+        <section class="demo">
+          <h2 data-i18n="demo.title"></h2>
+          <p data-i18n="demo.desc"></p>
+          <dl class="demo__list">
+            <div><dt data-i18n="demo.orders"></dt><dd class="num" data-number="10200"></dd></div>
+            <div><dt data-i18n="demo.payments"></dt><dd class="num" data-number="10000"></dd></div>
+            <div><dt data-i18n="demo.customers"></dt><dd class="num" data-number="2040"></dd></div>
+            <div><dt data-i18n="demo.products"></dt><dd class="num" data-number="500"></dd></div>
+          </dl>
+          <button type="button" class="button" onclick="loadDemo()" data-i18n="empty.demo"></button>
+        </section>
       </div>
     </div>
   </main>
 
-  <!-- Table Detail Modal -->
-  <div class="modal-backdrop" id="modal-backdrop" onclick="closeModal()">
-    <div class="modal" onclick="event.stopPropagation()">
-      <div class="modal__header">
-        <div class="modal__title" id="modal-title">Table Detail</div>
-        <button class="modal__close" onclick="closeModal()">&times;</button>
+  <!-- Table detail -->
+  <dialog class="dialog" id="modal" aria-labelledby="modal-title" onclick="if (event.target === this) this.close()">
+    <div class="dialog__inner">
+      <div class="dialog__head">
+        <div>
+          <h2 id="modal-title"></h2>
+          <p class="note" id="modal-size"></p>
+        </div>
+        <button type="button" class="icon-button" data-i18n-label="close" onclick="document.getElementById('modal').close()"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
       </div>
-      <div class="modal__tabs">
-        <div class="modal__tab active" data-tab="schema" onclick="switchModalTab('schema')">Schema</div>
-        <div class="modal__tab" data-tab="profile" onclick="switchModalTab('profile')">Profile</div>
-        <div class="modal__tab" data-tab="quality" onclick="switchModalTab('quality')">Quality</div>
-        <div class="modal__tab" data-tab="data" onclick="switchModalTab('data')">Sample Data</div>
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" id="tab-data" aria-controls="modal-data" data-tab="data" data-i18n="modal.data" onclick="switchModalTab('data')"></button>
+        <button type="button" role="tab" id="tab-columns" aria-controls="modal-columns" data-tab="columns" data-i18n="modal.columns" onclick="switchModalTab('columns')"></button>
+        <button type="button" role="tab" id="tab-quality" aria-controls="modal-quality" data-tab="quality" data-i18n="modal.quality" onclick="switchModalTab('quality')"></button>
       </div>
-      <div class="modal__body">
-        <div class="modal__tab-content active" id="modal-schema"></div>
-        <div class="modal__tab-content" id="modal-profile"></div>
-        <div class="modal__tab-content" id="modal-quality"></div>
-        <div class="modal__tab-content" id="modal-data"></div>
+      <div class="dialog__body">
+        <div role="tabpanel" id="modal-data" aria-labelledby="tab-data" tabindex="0"></div>
+        <div role="tabpanel" id="modal-columns" aria-labelledby="tab-columns" tabindex="0"></div>
+        <div role="tabpanel" id="modal-quality" aria-labelledby="tab-quality" tabindex="0"></div>
       </div>
     </div>
-  </div>
+  </dialog>
 
-  <div class="toast-container" id="toast-container"></div>
-  <div class="loading-overlay" id="loading-overlay" style="display:none">
-    <div class="loading-spinner"></div>
-    <p class="loading-text" id="loading-text">Processing pipeline...</p>
-  </div>
+  <dialog class="dialog busy" id="loading-overlay" aria-labelledby="loading-text" oncancel="event.preventDefault()">
+    <div class="busy__bar" aria-hidden="true"></div>
+    <p id="loading-text"></p>
+  </dialog>
+
+  <div class="toasts" id="toast-container" role="status"></div>
 
   <script src="/static/js/i18n.js"></script>
   <script src="/static/js/dashboard.js"></script>
-  <script>applyTranslations();</script>
 </body>
 
 </html>

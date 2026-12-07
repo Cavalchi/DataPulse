@@ -171,7 +171,22 @@ def get_gold_configs():
     """SQL queries for Gold layer aggregations."""
     return [
         {
+            "name": "sales_summary",
+            "sources": ["silver_raw_orders"],
+            "query": """
+                SELECT
+                    COALESCE(SUM(total), 0) as revenue,
+                    COUNT(*) as total_orders,
+                    AVG(total) as avg_order_value,
+                    COUNT(DISTINCT customer_id) as unique_customers
+                FROM silver_raw_orders
+                WHERE _issues = '' AND status NOT IN ('cancelled', 'returned')
+            """,
+            "description": "Totals of all valid orders",
+        },
+        {
             "name": "daily_revenue",
+            "sources": ["silver_raw_orders"],
             "query": """
                 SELECT
                     DATE(order_date) as date,
@@ -180,6 +195,7 @@ def get_gold_configs():
                     AVG(CASE WHEN total > 0 THEN total ELSE NULL END) as avg_order_value,
                     COUNT(DISTINCT customer_id) as unique_customers
                 FROM silver_raw_orders
+                WHERE _issues = '' AND status NOT IN ('cancelled', 'returned')
                 GROUP BY DATE(order_date)
                 ORDER BY date DESC
             """,
@@ -187,6 +203,7 @@ def get_gold_configs():
         },
         {
             "name": "customer_segments",
+            "sources": ["silver_raw_customers", "silver_raw_orders"],
             "query": """
                 SELECT
                     CASE
@@ -209,6 +226,7 @@ def get_gold_configs():
                         AVG(CASE WHEN o.total > 0 THEN o.total ELSE NULL END) as avg_order_value
                     FROM silver_raw_customers c
                     LEFT JOIN silver_raw_orders o ON c.customer_id = o.customer_id
+                        AND o._issues = '' AND o.status NOT IN ('cancelled', 'returned')
                     GROUP BY c.customer_id, c.state
                 ) sub
                 GROUP BY segmento, state
@@ -218,6 +236,7 @@ def get_gold_configs():
         },
         {
             "name": "product_performance",
+            "sources": ["silver_raw_products", "silver_raw_orders"],
             "query": """
                 SELECT
                     p.category,
@@ -228,6 +247,7 @@ def get_gold_configs():
                     AVG(CASE WHEN o.unit_price > 0 THEN o.unit_price ELSE NULL END) as avg_price
                 FROM silver_raw_products p
                 LEFT JOIN silver_raw_orders o ON p.product_id = o.product_id
+                    AND o._issues = '' AND o.status NOT IN ('cancelled', 'returned')
                 GROUP BY p.category, p.subcategory
                 ORDER BY revenue DESC
             """,
@@ -235,6 +255,7 @@ def get_gold_configs():
         },
         {
             "name": "payment_analysis",
+            "sources": ["silver_raw_payments"],
             "query": """
                 SELECT
                     method,
@@ -243,6 +264,7 @@ def get_gold_configs():
                     SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) as total_amount,
                     AVG(CASE WHEN amount > 0 THEN amount ELSE NULL END) as avg_amount
                 FROM silver_raw_payments
+                WHERE _issues = ''
                 GROUP BY method, status
                 ORDER BY total_amount DESC
             """,
